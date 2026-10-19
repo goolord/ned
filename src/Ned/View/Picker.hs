@@ -52,7 +52,7 @@ pickerOverlay size mpk = do
       panelW = whole (max 500 (winW - 28))
       panelH = whole (max 320 (winH - 28))
   (dismissResp, out) <-
-    modalPanelWith (fixedWH panelW panelH . gap 0 . padAll 1) (isJust mpk) $
+    modalPanelWith' (fixedWH panelW panelH . gap 0 . padAll 1) (constVar (isJust mpk)) $
       maybe (pure (Nothing, Nothing)) (pickerBody size (panelW - 2)) mpk
   let (kept, chosen) = fromMaybe (Nothing, Nothing) out
       left = if respClicked dismissResp then Nothing else kept
@@ -104,7 +104,7 @@ prompt size h pk = do
       clearButton = buttonConfigured defaultButtonConfig {bcLayout = (tight . fixedWH 20 20) defaultLayout, bcAdornments = A.leading (A.iconSized 12 clearIcon)} ""
       clear = whenM (styled quiet clearButton) (liftIO (writeIORef cleared True))
   (resp, typed) <-
-    styled bare $
+    styled bare . withValue (pkTyped pk) $
       textInputConfigured'
         defaultTextInputConfig
           { ticPlaceholder = srcPrompt (pkSource pk)
@@ -114,7 +114,6 @@ prompt size h pk = do
                 <> A.trailing (A.affix counted)
                 <> (if T.null (pkTyped pk) then mempty else A.trailing (A.control clear))
           }
-        (pkTyped pk)
   -- The field takes the empty prompt up as the caller's next frame.
   wasCleared <- liftIO (readIORef cleared)
   pure (resp, if wasCleared then "" else typed)

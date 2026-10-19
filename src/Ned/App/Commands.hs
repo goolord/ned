@@ -211,7 +211,7 @@ openDialog :: IORef App -> NanoUI ()
 openDialog ref = do
   a <- readApp ref
   dlg <- askOpenFileDialog defaultFileDialogOptions {dialogDefaultLocation = takeDirectory <$> appPath a}
-  modifyApp ref (\a' -> a' {appOpenDlg = dlg})
+  modifyApp ref (\a' -> a' {appOpenDlg = Just dlg})
 
 -- | Open a file in a tab, or bring its tab forward, with the caret on a line
 -- of it counted from zero, if one is given.
@@ -286,7 +286,7 @@ save ref forceDialog = do
     Just path | not forceDialog -> saveTo ref path
     _ -> do
       dlg <- askSaveFileDialog defaultFileDialogOptions {dialogDefaultLocation = appPath a}
-      modifyApp ref (\a' -> a' {appSaveDlg = (,appDocKey a) <$> dlg})
+      modifyApp ref (\a' -> a' {appSaveDlg = Just (dlg, appDocKey a)})
 
 -- | Save the tab of this key, which a save dialog was put up for, under the
 -- name picked in it, bringing it to the front, unless it was closed while

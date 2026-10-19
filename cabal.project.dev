@@ -2,6 +2,7 @@
 packages: .
 packages: ned-fzf
 packages: ../nano-ui/packages/nano-ui
+packages: ../nano-ui/packages/nano-ui-emit
 packages: ../nano-ui/packages/nano-ui-sdl
 packages: ../nano-ui/packages/nano-ui-markdown
 

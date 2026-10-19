@@ -31,7 +31,7 @@ commandPaletteOverlay ref app openState = do
       panelRows = max 1 (min pageSize count)
       height = fromIntegral (floor (max 180 (min (winH - 32) (118 + rowH * fromIntegral panelRows))) :: Int)
   (closeResp, result) <-
-    modalWith (fixedWH width height . gap 0 . padLRTB 14 14 12 14) (isJust openState) "Command Palette" $
+    modalWith' (fixedWH width height . gap 0 . padLRTB 14 14 12 14) (constVar (isJust openState)) "Command Palette" $
       case openState of
         Nothing -> pure (Nothing, Nothing)
         Just state -> paletteBody size rowH pageSize commands state
@@ -47,7 +47,7 @@ paletteBody size rowH pageSize commands state = do
           { ticPlaceholder = "Type to search commands"
           , ticLayout = (fillW . fixedH (size + 16) . fontSize size) defaultLayout
           }
-  (inputResp, query) <- styled searchStyle (textInputConfigured' inputConfig (paletteQuery state))
+  (inputResp, query) <- styled searchStyle (withValue (paletteQuery state) (textInputConfigured' inputConfig))
   holdFocus (respId inputResp)
   inp <- askInput
   let moved =

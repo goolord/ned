@@ -285,7 +285,7 @@ appView ref = do
   syncTitle ref app3
   let (question, ask) = maybe ("", "") (pendingQuestion app3) (appPending app3)
   -- Its own close button is Cancel.
-  (closeResp, _) <- modal (isJust (appPending app3)) "Unsaved changes" $ do
+  (closeResp, _) <- modal' (constVar (isJust (appPending app3))) "Unsaved changes" $ do
     label question
     labelWith fontMuted ask
     rowWith (fillW . gap 8) $ do
@@ -307,9 +307,9 @@ hoverPopup ref caret = do
   a <- readApp ref
   let shown = [tip | Just (at, tip) <- [appHover a], at == hoverAt a]
   (resp, _) <-
-    popupWith (not (null shown)) (defaultPopupConfig (AnchorRect caret)) {cfgPlacement = PlacementBelow} (fixedW 560 . maxH 420) $
+    popupWith' (constVar (not (null shown))) (defaultPopupConfig (AnchorRect caret)) {cfgPlacement = PlacementBelow} (fixedW 560 . maxH 420) $
       for_ shown $ \case
-        TipDoc doc -> scrollWith fillW (void (markdownConfigured (codeColoured (edLang (appEditor a))) doc))
+        TipDoc doc -> scrollWith fillW (void (markdownConfigured (appMarkdownLayout a) (codeColoured (edLang (appEditor a))) doc))
         TipDiagnostics ds -> scrollWith (tight . gap 10 . fillW) (mapM_ diagnosticTip ds)
   when (respClicked resp || (isJust (appHover a) && null shown)) (modifyApp ref (\a' -> a' {appHover = Nothing}))
 
@@ -356,10 +356,11 @@ markdownPreview ref key ed = do
   let buf = edBuffer ed
       bufferText = Rope.toText (B.bufRope buf)
   (source, doc) <- cachedMarkdown ref key (B.bufVersion buf) bufferText
+  blocks <- appMarkdownLayout <$> readApp ref
   if T.null (T.strip source)
     then labelWith (grow . fillW . padAll 16 . fontMuted) "Write Markdown in the editor to see it here."
     else do
-      clicked <- scrollWith (grow . fillW . padXY 16 12) (markdownConfigured (codeColoured (edLang ed)) doc)
+      clicked <- scrollWith (grow . fillW . padXY 16 12) (markdownConfigured blocks (codeColoured (edLang ed)) doc)
       for_ clicked $ \url -> do
         opened <- liftIO (openUrl url)
         modifyApp ref $ \a ->
@@ -418,8 +419,9 @@ tracedView file body = do
 -- it changes on a thread the frame owns. Another folder is another thread.
 watchedTags :: IORef App -> NanoUI Tags
 watchedTags ref = do
-  root <- ftRoot . appTree <$> readApp ref
-  useStream root noTags (watchTags root)
+  app <- readApp ref
+  let root = ftRoot (appTree app)
+  useStream (appTagsWatch app) root noTags (watchTags root)
 
 -- | Keep the window's size and whether it fills the screen, for the layout
 -- saved when it closes. A window that fills the screen, or is put away,
@@ -427,13 +429,14 @@ watchedTags ref = do
 -- closed maximized, which the desktop is only asked for once there is one.
 trackWindow :: IORef App -> NanoUI ()
 trackWindow ref = do
-  (started, setStarted) <- useState False
+  startedVar <- useVar False
+  started <- readVar startedVar
   win <- askWindow
   app <- readApp ref
   let layout = appLayout app
   if not started
     then do
-      setStarted True
+      writeVar startedVar True
       when (layoutMaximized layout) maximizeWindowUi
     else unless (winMinimized win) $
       modifyApp ref $ \a ->
@@ -452,7 +455,7 @@ reloadConfig :: IORef App -> NanoUI ()
 reloadConfig ref = do
   app <- readApp ref
   for_ (appConfigPath app) $ \path -> do
-    (seen, reading) <- useStream path (0 :: Int, Nothing) $ \update ->
+    (seen, reading) <- useStream (appConfigWatch app) path (0, Nothing) $ \update ->
       watchConfig path (\r -> update (\(n, _) -> (n + 1, Just r)))
     when (seen /= appConfigSeen app) $ do
       modifyApp ref (\a -> a {appConfigSeen = seen})
@@ -509,10 +512,10 @@ treeEditorGrid ref treePane editorPane = do
   -- ref for the frame to read after the row.
   innerResp <- liftIO (newIORef Nothing)
   -- The outer grid starts from the saved arrangement, or on a first run from
-  -- the window and tree widths. Its response is kept from then on, so a resize
-  -- changes the editors' width and not the split, and the first-run split is
-  -- not worked out again from the tree's last-drawn width each frame.
-  (outer, setOuter) <- useState (layoutOuterGrid (appLayout app))
+  -- the window and tree widths. The grid keeps its tree from then on, so a
+  -- resize changes the editors' width and not the split, and the first-run
+  -- split is not worked out again from the tree's last-drawn width each
+  -- frame.
   let start = G.Split treeEditorSplit AxisV (treeShare (winW - 2 * border) (layoutTreeWidth (appLayout app))) (G.Pane treePaneId) (G.Pane editorPaneId)
       -- The pane the editors fill: the whole row while the tree is put away,
       -- beside the tree at its width while it is shown.
@@ -534,13 +537,11 @@ treeEditorGrid ref treePane editorPane = do
           , -- The window's width is the editors' to take or give up: the
             -- tree is as wide as it was left, whatever the window does.
             pgFixedPanes = (== treePaneId)
-          , pgTree = outer <|> Just start
+          , pgTree = InitialTree (layoutOuterGrid (appLayout app) <|> Just start)
           , pgFocusable = False
           , pgViewPane = \pid pctx -> if pid == treePaneId then treePane pctx else editorHost pctx
           }
-  let outerTree = pgrTree outerResp
-  setOuter outerTree
-  for_ outerTree $ \gridTree ->
+  for_ (pgrTree outerResp) $ \gridTree ->
     modifyApp ref $ \a ->
       a {appLayout = (appLayout a) {layoutOuterGrid = Just gridTree}}
   liftIO (readIORef innerResp)
@@ -552,24 +553,20 @@ treeEditorSplit = 3
 -- | The editors' grid: the strips of tabs and the texts, split about as the
 -- tabs were dragged about. It starts as the one pane, whose id is the
 -- application's too; the panes it makes for dropped tabs have ids of its own
--- after that, and the tree each frame is its own, handed back for the next.
+-- after that, and the tree from the first frame on is the grid's own.
 editorGrid :: (Word64 -> PaneGridCtx -> NanoUI PaneView) -> NanoUI PaneGridResponse
-editorGrid editorPane = do
-  (inner, setInner) <- useState Nothing
-  resp <-
-    styled paneChrome $
-      paneGrid
-        defaultPaneGridConfig
-          { pgSpacing = paneSpacing
-          , pgMinSize = minTreeWidth
-          , pgLeeway = paneLeeway
-          , pgPreserveDragSize = True
-          , pgTree = inner <|> Just (G.Pane editorPaneId)
-          , pgFocusable = False
-          , pgViewPane = editorPane
-          }
-  setInner (pgrTree resp)
-  pure resp
+editorGrid editorPane =
+  styled paneChrome $
+    paneGrid
+      defaultPaneGridConfig
+        { pgSpacing = paneSpacing
+        , pgMinSize = minTreeWidth
+        , pgLeeway = paneLeeway
+        , pgPreserveDragSize = True
+        , pgTree = InitialTree (Just (G.Pane editorPaneId))
+        , pgFocusable = False
+        , pgViewPane = editorPane
+        }
 
 -- | A tab held off the strips, with nowhere in them to go: the ghost of the
 -- tab by the pointer, wherever the pointer goes -- over a pane the grid

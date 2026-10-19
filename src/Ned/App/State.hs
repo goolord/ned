@@ -67,13 +67,13 @@ import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Word (Word64)
-import NanoUI (DragPhase (..), GridNode, Size (..), V2 (..))
+import NanoUI (DragHandle, DragPhase (..), GridNode, Size (..), Stream, V2 (..), newStream)
 import NanoUI.Backend.Sdl (FileDialogId)
-import NanoUI.Markdown (MarkdownDoc)
+import NanoUI.Markdown (MarkdownCache, MarkdownDoc, newMarkdownCache)
 import qualified Ned.Buffer as B
 import Ned.Complete (Source, buffersSource)
 import Ned.Complete.Tags (Tags, tagSource)
-import Ned.Config (Config (..))
+import Ned.Config (Config (..), Reading)
 import Ned.Editor
 import Ned.Editor.Vim (Request, newVim)
 import Ned.File
@@ -195,6 +195,9 @@ data App = App
   -- pane grid ('pgcClose') and clear.
   , appTabDrag :: !(Maybe HeldTab)
   -- ^ The tab the pointer is holding, while it holds one.
+  , appTabGestures :: !(IORef (Map Word64 (DragHandle Int)))
+  -- ^ Each pane's strip's own tracking of a press carried off one of its
+  -- tabs, made the first time the strip is drawn.
   , appStatus :: !Text
   , appOpenMenu :: !Text
   , appMenuSwallow :: !Text
@@ -216,6 +219,14 @@ data App = App
   , appMarkdownPreviewOf :: !(Maybe Int)
   -- ^ The Markdown source when the active tab is its preview.
   , appMarkdownCache :: !(Map Int (Int, Text, MarkdownDoc))
+  , appMarkdownLayout :: !MarkdownCache
+  -- ^ The laid-out blocks of the Markdown on screen, the previews' and the
+  -- popup's by the caret, kept between frames.
+  , appConfigWatch :: !(Stream FilePath (Int, Maybe Reading))
+  -- ^ The thread that watches the settings' file: how many times it has read
+  -- it, and what it read last.
+  , appTagsWatch :: !(Stream FilePath Tags)
+  -- ^ The thread that reads the tags file for the folder the tree is on.
   -- ^ Parsed previews, keyed by source tab and buffer version.
   , appCommandPalette :: !(Maybe PaletteState)
   -- ^ The command palette, while it is open.
@@ -287,6 +298,10 @@ newApp cfg = do
   servers <- newServers
   answers <- newIORef []
   sync <- newLatest
+  tabGestures <- newIORef Map.empty
+  markdownLayout <- newMarkdownCache
+  configWatch <- newStream
+  tagsWatch <- newStream
   pure
     App
       { -- The first tab is set up as the settings say, and every tab after it
@@ -307,6 +322,7 @@ newApp cfg = do
       , appPanes = []
       , appClosePane = Nothing
       , appTabDrag = Nothing
+      , appTabGestures = tabGestures
       , appStatus = "Ready"
       , appOpenMenu = ""
       , appMenuSwallow = ""
@@ -321,6 +337,9 @@ newApp cfg = do
       , appRequestMarkdownPreview = Nothing
       , appMarkdownPreviewOf = Nothing
       , appMarkdownCache = Map.empty
+      , appMarkdownLayout = markdownLayout
+      , appConfigWatch = configWatch
+      , appTagsWatch = tagsWatch
       , appCommandPalette = Nothing
       , appPending = Nothing
       , appTitle = ""

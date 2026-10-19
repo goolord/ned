@@ -21,7 +21,8 @@ module Ned.View.Chrome
 
 import Control.Monad (unless, void, when)
 import Data.Foldable (for_)
-import Data.IORef (IORef)
+import Data.IORef (IORef, atomicModifyIORef', readIORef)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -173,7 +174,7 @@ menus ref app = do
           onButton = rectContains (respRect btn) (inputMousePos mouse)
       when (respClicked btn && swallow /= title) (setOpen (if isOpen then "" else title))
       when (not isOpen && not (T.null open) && respHovered btn) (setOpen title)
-      (popupResp, _) <- popup isOpen cfg (columnWith (tight . gap 0) body)
+      (popupResp, _) <- popup' (constVar isOpen) cfg (columnWith (tight . gap 0) body)
       when (respClicked popupResp) $ do
         setOpen ""
         when (inputMousePressed mouse && onButton) (setSwallow title)
@@ -308,7 +309,7 @@ docTabs ref pid pt paneRect = do
         (closableTab (docKey d) (docName d) ())
           { tabAdornments = if docDirty d then A.trailing (A.affix "\x2022") else mempty
           }
-  resp <- tabBarConfigured' (TabsConfig TabContained TabTop newTab) (docKey (paneFront pt)) docs
+  resp <- tabBarConfigured' (TabsConfig TabContained TabTop newTab) (constVar (docKey (paneFront pt))) docs
   when (tabActive resp /= docKey (paneFront pt)) $ do
     showTab ref (tabActive resp)
     modifyApp ref (\a -> a {appTreeFocus = False, appBarFocus = False})
@@ -316,7 +317,8 @@ docTabs ref pid pt paneRect = do
   -- A press carried off a tab takes it up past the drag threshold; the
   -- cancellation puts it back, and the release is landed once, after the
   -- panes and the grid have all said their say.
-  drag <- useDrag (tabHeaders resp)
+  gesture <- paneGesture ref pid
+  drag <- useDrag gesture (tabHeaders resp)
   for_ drag $ \d ->
     if dragPhase d == DragCancelled
       then modifyApp ref (\a -> a {appTabDrag = Nothing})
@@ -359,6 +361,18 @@ docTabs ref pid pt paneRect = do
   where
     newTab = whenM (styled subtle (buttonWith (tight . fixedWH 28 28) "+")) (newFileIn ref pid)
 
+-- | The tracking of a press carried off one of this pane's tabs, made the
+-- first time its strip is drawn.
+paneGesture :: IORef App -> Word64 -> NanoUI (DragHandle Int)
+paneGesture ref pid = do
+  gestures <- appTabGestures <$> readApp ref
+  known <- liftIO (Map.lookup pid <$> readIORef gestures)
+  case known of
+    Just g -> pure g
+    Nothing -> liftIO $ do
+      g <- newDrag
+      atomicModifyIORef' gestures (\m -> (Map.insert pid g m, g))
+
 --------------------------------------------------------------------------------
 -- The bar under the editor
 --------------------------------------------------------------------------------
@@ -379,8 +393,8 @@ editorBar ref app = case appBar app of
       -- Centred on the bar's middle line, whose height is the taller find
       -- field's.
       let matching = appFindMatching app
-      exact <- checkboxWith alignMid "Match case" (B.matchExact matching)
-      word <- checkboxWith alignMid "Whole word" (B.matchWord matching)
+      (_, exact) <- withValue (B.matchExact matching) (checkboxWith alignMid "Match case")
+      (_, word) <- withValue (B.matchWord matching) (checkboxWith alignMid "Whole word")
       let matching' = B.Matching exact word
       when (matching' /= matching) (modifyApp ref (\a -> a {appFindMatching = matching'}))
       separator
@@ -420,7 +434,7 @@ editorBar ref app = case appBar app of
       separator
       rowWith (padXY 12 5 . tight . fillW . gap 8 . alignMid) $ do
         labelWith (tight . fontSemiBold . alignMid) name
-        (resp, txt) <- textInput' value
+        (resp, txt) <- withValue value textInput'
         keepFocus resp
         when (respPressed resp) (modifyApp ref (\a -> a {appBarFocus = True}))
         rest txt

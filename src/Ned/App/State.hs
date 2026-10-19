@@ -200,8 +200,6 @@ data App = App
   -- tabs, made the first time the strip is drawn.
   , appStatus :: !Text
   , appOpenMenu :: !Text
-  , appMenuSwallow :: !Text
-  -- ^ The menu whose own button's press just closed it, until the release.
   , appOpenDlg :: !(Maybe FileDialogId)
   , appSaveDlg :: !(Maybe (FileDialogId, Int))
   -- ^ The save dialog, and the key of the tab it is up for.
@@ -325,7 +323,6 @@ newApp cfg = do
       , appTabGestures = tabGestures
       , appStatus = "Ready"
       , appOpenMenu = ""
-      , appMenuSwallow = ""
       , appOpenDlg = Nothing
       , appSaveDlg = Nothing
       , appBar = BarNone

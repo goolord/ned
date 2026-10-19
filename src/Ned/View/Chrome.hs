@@ -31,7 +31,6 @@ import Data.Word (Word64)
 import NanoUI
 import qualified NanoUI.Adornment as A
 import NanoUI.Backend.Sdl (CaptionOptions (..), defaultCaptionOptions, defaultResizeBorder, windowCaptionWith)
-import NanoUI.Monad (askFrameInput)
 import NanoUI.Shortcut (Shortcut)
 import qualified NanoUI.Shortcut as K
 import Ned.App.Commands
@@ -156,28 +155,20 @@ titleBarPad l = l {layoutPadding = Padding 6 0 0 0}
 -- that closes a menu over its own button is remembered in the state, and the
 -- click that follows it does nothing.
 menus :: IORef App -> App -> NanoUI [Rect]
-menus ref app = do
-  -- The pointer as it is, where a button under an open menu sees none.
-  mouse <- askFrameInput
-  rects <- traverse (entry mouse) (appMenus ref app)
-  when (inputMouseReleased mouse && not (T.null swallow)) (setSwallow "")
-  pure rects
+menus ref app = traverse entry (appMenus ref app)
   where
     open = appOpenMenu app
-    swallow = appMenuSwallow app
     setOpen m = modifyApp ref (\a -> a {appOpenMenu = m})
-    setSwallow m = modifyApp ref (\a -> a {appMenuSwallow = m})
-    entry mouse (title, body) = do
+    -- A press on an open menu's own button is not one outside its popup, so
+    -- the button's click is what closes it.
+    entry (title, body) = do
       let isOpen = open == title
       btn <- menuButtonWith' fillH title isOpen
       let cfg = (defaultPopupConfig (AnchorRect (respRect btn))) {cfgPlacement = PlacementBelow, cfgOffset = 0}
-          onButton = rectContains (respRect btn) (inputMousePos mouse)
-      when (respClicked btn && swallow /= title) (setOpen (if isOpen then "" else title))
+      when (respClicked btn) (setOpen (if isOpen then "" else title))
       when (not isOpen && not (T.null open) && respHovered btn) (setOpen title)
       (popupResp, _) <- popup' (constVar isOpen) cfg (columnWith (tight . gap 0) body)
-      when (respClicked popupResp) $ do
-        setOpen ""
-        when (inputMousePressed mouse && onButton) (setSwallow title)
+      when (respClicked popupResp) (setOpen "")
       pure (respRect btn)
 
 -- | A row of a menu, greyed when it does not apply; 'menuRow' always does.

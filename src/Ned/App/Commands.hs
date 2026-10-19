@@ -19,6 +19,7 @@ module Ned.App.Commands
   , onEditor
   , onBuffer
   , onBufferIO
+  , selectAllText
   , onTree
 
     -- * The files
@@ -170,6 +171,16 @@ onEditor ref f = modifyApp ref (\a -> a {appEditor = f (appEditor a)})
 -- | Edit the text, and scroll the caret back into view.
 onBuffer :: IORef App -> (Buffer -> Buffer) -> NanoUI ()
 onBuffer ref f = onEditor ref (\ed -> revealCaret ed {edBuffer = f (edBuffer ed)})
+
+-- | Select the whole text, as Ctrl+A does. Vim's keys put down a selection
+-- they are not told was picked, so with them on it is settled as picked:
+-- visual mode, over the whole text.
+selectAllText :: IORef App -> NanoUI ()
+selectAllText ref = onEditor ref $ \ed ->
+  let b = B.selectAll (edBuffer ed)
+   in revealCaret $ case edVim ed of
+        Just v -> let (v', b') = V.vimSettle True v b in ed {edVim = Just v', edBuffer = b'}
+        Nothing -> ed {edBuffer = b}
 
 -- | The same, for the clipboard, which has to ask the host.
 onBufferIO :: IORef App -> (Buffer -> NanoUI Buffer) -> NanoUI ()
@@ -530,7 +541,7 @@ commandPaletteCommands ref app =
     <> [ command "Cut" "Ctrl+X" (onBufferIO ref clipboardCut)
        , command "Copy" "Ctrl+C" (onBufferIO ref clipboardCopy)
        , command "Paste" "Ctrl+V" (onBufferIO ref clipboardPaste)
-       , command "Select All" "Ctrl+A" (onBuffer ref B.selectAll)
+       , command "Select All" "Ctrl+A" (selectAllText ref)
        ]
      <> ( if langName (edLang (appEditor app)) == "Markdown"
              then

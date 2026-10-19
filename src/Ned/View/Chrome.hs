@@ -259,7 +259,7 @@ editEntries ref buf = do
   menuRow ref "Copy" (Just (K.ctrl <> K.key 'c')) (onBufferIO ref clipboardCopy)
   menuRow ref "Paste" (Just (K.ctrl <> K.key 'v')) (onBufferIO ref clipboardPaste)
   menuSeparator
-  menuRow ref "Select All" (Just (K.ctrl <> K.key 'a')) (onBuffer ref B.selectAll)
+  menuRow ref "Select All" (Just (K.ctrl <> K.key 'a')) (selectAllText ref)
 
 -- | The editor's own menu, on the right button.
 editorMenu :: IORef App -> Buffer -> NanoUI ()

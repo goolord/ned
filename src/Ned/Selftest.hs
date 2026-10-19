@@ -279,6 +279,20 @@ selftestIn dir mfile say = do
         when (line /= "    putStrLn " <> T.pack (show ("hello" :: String)) <> " -- greet" <> T.singleton (toEnum 10)) $
           fail ("selftest: triple click selected " <> show line)
 
+        -- A drag from right to left, a few pixels a frame, takes what it
+        -- passes over, with vim's keys on as well as off: a selection one
+        -- character left of the press is vim's single character, which
+        -- once took the anchor along with the pointer.
+        forM_ [False, True] $ \vim -> do
+          modifyIORef' ref (everyEditor (\e -> e {edVim = if vim then Just newVim else Nothing}))
+          press 1 142 putY
+          forM_ [138, 134 .. 82] (`hold` putY)
+          release 78 putY
+          leftward <- selection
+          when (leftward /= "putStrLn") $
+            fail ("selftest: a slow drag leftward" <> (if vim then " with vim's keys" else "") <> " selected " <> show leftward)
+        modifyIORef' ref (everyEditor (\e -> e {edVim = Nothing}))
+
         -- A line wider than the view is what the sideways bar along the foot
         -- is for. Its thumb, held and dragged, walks the view along the line,
         -- and the button coming up leaves it where it was let go. Home takes
@@ -340,6 +354,24 @@ selftestIn dir mfile say = do
         frame (at 300 40)
         snap "07-context-menu.bmp"
         tap 900 500
+
+        -- The menu's Select All takes the whole text with vim's keys on too,
+        -- which would put a selection they did not see made back down. The
+        -- button is held a few frames, as a hand holds it.
+        let vimOn on = modifyIORef' ref (everyEditor (\e -> e {edVim = if on then Just newVim else Nothing}))
+        vimOn True
+        frame (at 300 40) {inputButtonsHeld = rightButton, inputButtonsPressed = rightButton}
+        frame (at 300 40) {inputButtonsReleased = rightButton}
+        frame (at 300 40) >> frame (at 350 218)
+        frame (at 350 218) {inputButtonsHeld = leftButton, inputButtonsPressed = leftButton, inputMouseClicks = 1}
+        frame (at 350 218) {inputButtonsHeld = leftButton}
+        frame (at 350 218) {inputButtonsReleased = leftButton}
+        idle
+        whole <- text
+        everything <- selection
+        when (everything /= whole) $ fail ("selftest: the menu's Select All with vim's keys selected " <> show everything)
+        vimOn False
+        click 900 500
 
         -- A click on a menu's button has to ask for the frame that shows the
         -- menu: nothing else will, with the pointer at rest.

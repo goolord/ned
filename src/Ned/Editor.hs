@@ -152,7 +152,9 @@ editorFrame focused others rect cellW fm ed0 = do
                     | n >= 3 ->
                         let ln = B.lineOf buf1 off
                          in (DragLines ln, B.selectLines ln ln buf1, edScrollY ed0)
-                  _ -> (DragSelect, B.setCursor (modShift (inputModifiers inp)) off buf1, edScrollY ed0)
+                  _ ->
+                    let pressed = B.setCursor (modShift (inputModifiers inp)) off buf1
+                     in (DragSelect (B.bufAnchor pressed), pressed, edScrollY ed0)
         | inputMouseRightPressed inp && inside && not overBar =
             -- A right press outside the selection moves the caret there, so
             -- that the menu it opens acts on what is under the pointer.
@@ -163,7 +165,7 @@ editorFrame focused others rect cellW fm ed0 = do
         | not (inputMouseDown inp) = (DragNone, buf1, edScrollY ed0)
         | otherwise = case edDrag ed0 of
             DragThumb grab -> (DragThumb grab, buf1, thumbScroll bar grab localY)
-            DragSelect -> (DragSelect, B.setCursor True (pointed edgeScrolled) buf1, edgeScrolled)
+            DragSelect from -> (DragSelect from, B.setCursor True (pointed edgeScrolled) (B.setCursor False from buf1), edgeScrolled)
             DragWords i j -> (DragWords i j, B.selectWordsFrom (i, j) (pointed edgeScrolled) buf1, edgeScrolled)
             DragLines from -> (DragLines from, B.selectLines from (pointedLine edgeScrolled) buf1, edgeScrolled)
             held -> (held, buf1, edScrollY ed0)
@@ -186,7 +188,7 @@ editorFrame focused others rect cellW fm ed0 = do
               | localY > rectH rect = realToFrac ((localY - rectH rect) / gLineH g)
               | otherwise = 0
          in edScrollY ed0 + clamp (-3) 3 (over * 0.5)
-      selecting = drag1 == DragSelect || isWords drag1 || isLines drag1
+      selecting = isSelect drag1 || isWords drag1 || isLines drag1
       autoScrolling = selecting && (localY < 0 || localY > rectH rect)
 
       -- The wheel, three lines a notch; with Shift it scrolls sideways. A
@@ -271,6 +273,7 @@ editorFrame focused others rect cellW fm ed0 = do
     isThumbX = \case DragThumbX _ -> True; _ -> False
     isLines = \case DragLines _ -> True; _ -> False
     isWords = \case DragWords _ _ -> True; _ -> False
+    isSelect = \case DragSelect _ -> True; _ -> False
 
 --------------------------------------------------------------------------------
 -- The lexer's cache

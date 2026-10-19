@@ -21,8 +21,11 @@ import Ned.Highlight (Lang, LexState (..))
 
 data Drag
   = DragNone
-  | -- | Selecting text.
-    DragSelect
+  | -- | Selecting text, from the offset the press left the anchor at. The
+    -- drag keeps it rather than the buffer, whose anchor vim's visual mode
+    -- puts at the left of what it selects: a selection a character left of
+    -- the press would take its anchor that character along with it.
+    DragSelect !Int
   | -- | Selecting by words, on from the word a double click took.
     DragWords !Int !Int
   | -- | Selecting whole lines from the gutter, starting at this line.

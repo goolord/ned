@@ -26,7 +26,9 @@ module Ned.Widget
   , fileIcon
   ) where
 
-import NanoUI (Color, DrawOp (..), FontMetrics (..), Rect (..))
+import NanoUI (Color, DrawOp (..), Rect (..))
+-- The full record, for the scale the font snaps its glyphs to.
+import NanoUI.Backend (FontMetrics (..))
 import Ned.Text (clamp)
 
 --------------------------------------------------------------------------------
@@ -79,15 +81,24 @@ followRow row view y
 -- Lines and rows
 --------------------------------------------------------------------------------
 
--- | A line of code: the font's line, to the whole pixel, so that lines stack
--- on the pixel grid.
+-- | A line of code: the font's line, to the whole device pixel, so that lines
+-- stack on the pixel grid. A whole layout pixel is not enough under a
+-- fractional scale: an 18 pixel line at 125% is 22.5 device pixels, and the
+-- lines below it would land 22 and 23 apart by turns.
 lineHeight :: FontMetrics -> Float
-lineHeight fm = max 1 (fromIntegral (ceiling (fmLineHeight fm) :: Int))
+lineHeight fm = onDevicePixels fm (max 1 (fmLineHeight fm))
 
 -- | A row of a list. A row is scanned rather than read, so it sits tighter
 -- than a line of text would in a paragraph, and looser than a line of code.
 rowHeight :: FontMetrics -> Float
-rowHeight fm = lineHeight fm + 2
+rowHeight fm = onDevicePixels fm (lineHeight fm + 2)
+
+-- | A length rounded up to a whole number of the font's device pixels. A
+-- length already whole, give or take the rounding of a division, stays.
+onDevicePixels :: FontMetrics -> Float -> Float
+onDevicePixels fm len = fromIntegral (ceiling (len * scale - 1e-3) :: Int) / scale
+  where
+    scale = if fmSnapScale fm > 0 then fmSnapScale fm else 1
 
 -- | The margin a row keeps from the side of its panel; the column its icon
 -- sits in, before its name; and the width of the mark down its left.

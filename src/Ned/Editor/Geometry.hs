@@ -54,11 +54,13 @@ geometry cellW fm buf =
         }
 
 -- | The width of a cell: what a character of a run advances the pen by.
--- 'fmAdvance' is not that under a host that shapes. SDL_ttf gives a glyph's
--- advance in whole pixels and lays a shaped line out by the unrounded one, 8
--- and 8.25 at size 15, so cells a rounded advance wide part from the glyphs of
--- a run drawn as one op, by a cell every 32 characters. The width of a long
--- run over its length is the advance to within a pixel across a line.
+-- 'fmAdvance' is not that under a host that shapes. nano-ui's SDL backend
+-- hints the mono font so its shaped advances are whole device pixels, but a
+-- host need not, and SDL_ttf gives a glyph's advance in whole pixels while
+-- it can lay a shaped line out by the unrounded one (8 and 8.25 for Consolas
+-- at size 15 under light hinting), so cells a rounded advance wide would part
+-- from the glyphs of a run drawn as one op. The width of a long run over its
+-- length is the advance to within a pixel across a line.
 --
 -- It takes what measures a line in the font, which a view has as
 -- 'lineWidthUi' and anything outside one as the backend's own.

@@ -6,7 +6,7 @@ module Ned.View.CommandPalette
   ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (forM)
+import Control.Monad (forM, unless)
 import Data.Char (isAlphaNum)
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -30,9 +30,9 @@ commandPaletteOverlay ref app openState = do
       commands = commandPaletteCommands ref app
       count = length commands
       panelRows = max 1 (min pageSize count)
-      height = fromIntegral (floor (max 180 (min (winH - 32) (118 + rowH * fromIntegral panelRows))) :: Int)
+      height = fromIntegral (floor (max 200 (min (winH - 32) (156 + (rowH + 2) * fromIntegral panelRows))) :: Int)
   (closeResp, result) <-
-    modalWith' (fixedWH width height . gap 0 . padLRTB 14 14 12 14) (constVar (isJust openState)) "Command Palette" $
+    modalWith' (fixedWH width height . gap 8 . padLRTB 14 14 12 14) (constVar (isJust openState)) "Command Palette" $
       case openState of
         Nothing -> pure (Nothing, Nothing)
         Just state -> paletteBody size rowH pageSize commands state
@@ -65,27 +65,26 @@ paletteBody size rowH pageSize commands state = do
       nextState = state {paletteQuery = query, paletteCursor = cursor}
   closed <- takeEscape
   clickResults <-
-    if null ranked
-      then do
-        labelWith (tight . fillW . padXY 8 10 . fontMuted) (if T.null query then "No commands available." else "No matching commands.")
-        pure []
-      else
-        forM visible $ \(index, cmd) -> do
-          let selected = index == cursor
-              rowStyle theme =
-                buttonStyle
-                  (if selected then background (lerpColor (themeWindow theme) (themeAccent theme) 0.14) else id)
-                  theme
-              rowLabel =
-                (if selected then "›  " else "   ")
-                  <> paletteCommandName cmd
-                  <> if T.null (paletteCommandShortcut cmd) then "" else "    " <> paletteCommandShortcut cmd
-          response <- styled rowStyle $ buttonWith' (fillW . fixedH rowH . padXY 8 3 . alignStart) rowLabel
-          pure (if respClicked response then Just cmd else Nothing)
+    columnWith (fillW . gap 2 . tight) $
+      if null ranked
+        then do
+          labelWith (tight . fillW . padXY 8 10 . fontMuted) (if T.null query then "No commands available." else "No matching commands.")
+          pure []
+        else
+          forM visible $ \(index, cmd) -> withKey index $ do
+            let selected = index == cursor
+                shortcutTxt = paletteCommandShortcut cmd
+            (_, response) <-
+              selectableRowWith' selected (fillW . fixedH rowH . padXY 10 0 . gap 10 . itemsCenter) $ do
+                labelWith (tight . fixedW 10 . (if selected then fontSemiBold . fontTone Accent else fontMuted)) (if selected then "›" else " ")
+                labelWith (fillW . minW 0 . singleLine . ellipsisEnd . tight . (if selected then fontSemiBold else id)) (paletteCommandName cmd)
+                unless (T.null shortcutTxt) $
+                  labelWith (tight . fontMono . fontMuted . fontSizeScale 0.85) shortcutTxt
+            pure (if respClicked response then Just cmd else Nothing)
   let clicked = listToMaybe (catMaybes clickResults)
       submitted = if respSubmitted inputResp then atMay ranked cursor else Nothing
-  rowWith (tight . fillW . gap 8 . padXY 2 5) $ do
-    labelWith (tight . fontMuted . fontSizeScale 0.82) $
+  rowWith (tight . fillW . gap 8 . padXY 2 4 . itemsCenter) $ do
+    labelWith (tight . fontMuted . fontTabular . fontSizeScale 0.82) $
       if count == 0
         then "Esc to close"
         else T.pack (show (cursor + 1)) <> " of " <> T.pack (show count) <> "   ·   ↑/↓ select   Enter run   Esc close"

@@ -112,12 +112,12 @@ titleBar :: IORef App -> App -> NanoUI ()
 titleBar ref app = do
   closing <-
     styled menuChrome $
-      rowWith (titleBarPad . tight . fillW . fixedH titleBarHeight . gap 2) $ do
+      rowWith (titleBarPad . tight . fillW . fixedH titleBarHeight . gap 2 . itemsCenter) $ do
         taken <- menus ref app
         flex
         -- The same words the desktop has for the window, since this bar is
         -- now the only place they are written.
-        labelWith (tight . fontMuted . alignMiddle) (titleFor app)
+        labelWith (tight . maxW 420 . singleLine . ellipsisMiddle . fontMuted) (titleFor app)
         flex
         -- The window's three buttons sit against each other and against the
         -- end of the bar, as a window's own do, so they are in a row of
@@ -387,17 +387,17 @@ editorBar ref app = case appBar app of
       -- Centred on the bar's middle line, whose height is the taller find
       -- field's.
       let matching = appFindMatching app
-      (_, exact) <- withValue (B.matchExact matching) (checkboxWith alignMiddle "Match case")
-      (_, word) <- withValue (B.matchWord matching) (checkboxWith alignMiddle "Whole word")
+      (_, exact) <- withValue (B.matchExact matching) (checkbox "Match case")
+      (_, word) <- withValue (B.matchWord matching) (checkbox "Whole word")
       let matching' = B.Matching exact word
       when (matching' /= matching) (modifyApp ref (\a -> a {appFindMatching = matching'}))
       separator
       -- The buttons are subtle: a toolbar row does not want three filled
       -- grey chips, only the press and the hover to be seen.
       styled subtle $ do
-        whenM (buttonWith (tight . alignMiddle) "Previous") (findMatch ref False)
-        whenM (buttonWith (tight . alignMiddle) "Next") (findMatch ref True)
-        whenM (buttonWith (tight . alignMiddle) "Close") (closeBar ref)
+        whenM (buttonWith tight "Previous") (findMatch ref False)
+        whenM (buttonWith tight "Next") (findMatch ref True)
+        whenM (buttonWith tight "Close") (closeBar ref)
       enter <- pressedEnter
       shift <- heldShift
       when enter $
@@ -406,8 +406,8 @@ editorBar ref app = case appBar app of
     barRow "Go to line" (appGotoText app) $ \txt -> do
       when (txt /= appGotoText app) (modifyApp ref (\a -> a {appGotoText = txt}))
       separator
-      go <- styled subtle (buttonWith (tight . alignMiddle) "Go")
-      whenM (styled subtle (buttonWith (tight . alignMiddle) "Close")) (closeBar ref)
+      go <- styled subtle (buttonWith tight "Go")
+      whenM (styled subtle (buttonWith tight "Close")) (closeBar ref)
       enter <- pressedEnter
       when (enter || go) $
         case readMaybe (T.unpack (T.strip txt)) of
@@ -426,8 +426,8 @@ editorBar ref app = case appBar app of
     -- for rather than as one muted place more among the grey.
     barRow name value rest = do
       separator
-      rowWith (padXY 12 5 . tight . fillW . gap 8 . alignMiddle) $ do
-        labelWith (tight . fontSemiBold . alignMiddle) name
+      rowWith (padXY 12 5 . tight . fillW . gap 8 . itemsCenter) $ do
+        labelWith (tight . fontSemiBold) name
         (resp, txt) <- withValue value textInput'
         keepFocus resp
         when (respPressed resp) (modifyApp ref (\a -> a {appBarFocus = True}))
@@ -449,25 +449,24 @@ editorBar ref app = case appBar app of
 -- appear when they are worth a look and are quiet the rest of the time.
 statusBar :: App -> NanoUI ()
 statusBar app =
-  rowWith (padXY 12 5 . tight . gap 12 . fillW) $ do
+  rowWith (padXY 12 5 . tight . gap 12 . fillW . itemsCenter) $ do
     -- Vim's mode, and the keys of a command on their way.
     for_ (edVim ed) $ \v -> do
       labelWith (tight . fontSemiBold) (vimLabel v)
       -- A space is the leader, save on the command line, where it is typed.
       let pending = vimPending v
       unless (T.null pending) $ labelWith tight (if ":" `T.isPrefixOf` pending then pending else T.replace " " "SPC " pending)
-    labelWith (tight . fontMuted) (appStatus app)
-    flex
+    labelWith (fillW . minW 0 . singleLine . ellipsisEnd . tight . fontMuted) (appStatus app)
     -- A file with changes to save carries a dot, the way an editor's tab
     -- does. An asterisk read as part of the name.
     labelWith (tight . fontSemiBold) (docName doc <> (if docDirty doc then " \x2022" else ""))
-    labelWith tight ("Ln " <> showT (ln + 1) <> ", Col " <> showT (col + 1))
-    labelWith (tight . fontMuted) (showT (B.lineCount buf) <> " lines")
+    labelWith (tight . fontTabular) ("Ln " <> showT (ln + 1) <> ", Col " <> showT (col + 1))
+    labelWith (tight . fontMuted . fontTabular) (showT (B.lineCount buf) <> " lines")
     labelWith (tight . fontMuted) (langName (edLang ed))
     labelWith (tight . fontMuted) (if B.usesTabs buf then "Tabs" else "Spaces")
     labelWith (tight . fontMuted) (T.pack (show (formatEol (appFormat app))))
     when (formatBom (appFormat app)) $ labelWith (tight . fontMuted) "BOM"
-    when (zoomed /= 100) $ labelWith (tight . fontMuted) (showT zoomed <> "%")
+    when (zoomed /= 100) $ labelWith (tight . fontMuted . fontTabular) (showT zoomed <> "%")
   where
     ed = appEditor app
     buf = edBuffer ed

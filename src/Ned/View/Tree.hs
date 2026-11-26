@@ -58,8 +58,8 @@ fileTreePanel header vim wantFocus current ft0 =
     -- set at full strength and semibold: it names the thing the panel is
     -- about, and muted grey had it reading as a row that could not be
     -- clicked.
-    header (padXY treeHeaderPad 6 . tight . fillW . gap 4 . alignMiddle) $
-      labelWith (tight . fontSemiBold) (rootName ft0)
+    header (padXY treeHeaderPad 6 . tight . fillW . gap 4 . itemsCenter) $
+      labelWith (fillW . singleLine . ellipsisEnd . tight . fontSemiBold) (rootName ft0)
     separator
     treeRows vim wantFocus current ft0
 

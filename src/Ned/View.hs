@@ -300,12 +300,11 @@ appView ref = do
   let (question, ask) = maybe ("", "") (pendingQuestion app3) (appPending app3)
   -- Its own close button is Cancel.
   (closeResp, _) <- modal' (constVar (isJust (appPending app3))) "Unsaved changes" $ do
-    label question
-    labelWith fontMuted ask
-    rowWith (fillW . gap 8) $ do
-      flex
-      whenM (button "Cancel") (modifyApp ref (\a -> a {appPending = Nothing}))
-      whenM (button "Discard") $ do
+    labelWith fillW question
+    labelWith (fillW . fontMuted) ask
+    rowWith (fillW . gap 8 . itemsCenter . justifyEnd) $ do
+      whenM (styled subtle (button "Cancel")) (modifyApp ref (\a -> a {appPending = Nothing}))
+      whenM (styled destructive (button "Discard")) $ do
         modifyApp ref (\a -> a {appPending = Nothing})
         traverse_ (runPending ref) (appPending app3)
   when (respClicked closeResp) (modifyApp ref (\a -> a {appPending = Nothing}))
@@ -320,11 +319,12 @@ hoverPopup :: IORef App -> Rect -> NanoUI ()
 hoverPopup ref caret = do
   a <- readApp ref
   let shown = [tip | Just (at, tip) <- [appHover a], at == hoverAt a]
+      bareScroll = defaultScrollConfig {scrollBare = True}
   (resp, _) <-
     popupWith' (constVar (not (null shown))) (defaultPopupConfig (AnchorRect caret)) {popupPlacement = PlacementBelow} (fixedW 560 . maxH 420) $
       for_ shown $ \case
-        TipDoc doc -> scrollWith fillW (void (markdownConfigured (appMarkdownLayout a) (codeColoured (edLang (appEditor a))) doc))
-        TipDiagnostics ds -> scrollWith (tight . gap 10 . fillW) (mapM_ diagnosticTip ds)
+        TipDoc doc -> scrollConfigured bareScroll fillW (void (markdownConfigured (appMarkdownLayout a) (codeColoured (edLang (appEditor a))) doc))
+        TipDiagnostics ds -> scrollConfigured bareScroll (tight . gap 10 . fillW) (mapM_ diagnosticTip ds)
   when (respClicked resp || (isJust (appHover a) && null shown)) (modifyApp ref (\a' -> a' {appHover = Nothing}))
 
 -- | A diagnostic as the popup by the caret shows it: how bad it is, in the
@@ -358,9 +358,8 @@ codeBlock name lang code = do
   size <- uiFontSize
   styled (panelStyle (background (styleBg (themeInput theme)) . borderColor (themeSeparator theme) . cornerRadius 6)) $
     panelWith (padXY 10 8 . gap 4 . fillW) $ do
-      scope $ rowWith (tight . fillW . alignMiddle) $ do
+      scope $ rowWith (tight . fillW . itemsCenter . justifyBetween) $ do
         labelWith (tight . fontMuted . fontSizeScale 0.8) name
-        flex
         whenM (styled subtle (buttonWith (padXY 6 1 . fontSize (0.8 * size)) "Copy")) $
           void (setClipboard code)
       void (richTextWith (tight . fillW . fontMono) (codePieces lang code))

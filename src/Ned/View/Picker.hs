@@ -255,7 +255,7 @@ rowsPane size fm cellW rowsW pk0 = do
         then scope $ columnWith (padXY (rowMark + rowPad) 6 . tight . fillW) $
           void (richTextWith (fillW . fontMuted) [inlineText emptyNote])
         else scope $ do
-          spacer Fit (Fixed above)
+          spacerH above
           _ <-
             customWidget
               defaultCustomWidgetSpec
@@ -269,7 +269,7 @@ rowsPane size fm cellW rowsW pk0 = do
                   -- over it.
                   widgetTrackPointer = True
                 }
-          spacer Fit (Fixed below)
+          spacerH below
   pure (pk2, chosen, closed)
   where
     visibleRow pk i = case hitItem pk i of
@@ -397,8 +397,8 @@ clipFront cells txt
 -- taken from the row, which for a grep hit is a line of code.
 previewHeading :: Float -> Picker -> NanoUI ()
 previewHeading h pk =
-  rowWith (padXY rowPad 0 . tight . fillW . fixedH h . gap 12 . alignMiddle) $ case currentItem pk of
-    Nothing -> labelWith (tight . fontMuted . alignMiddle) " "
+  rowWith (padXY rowPad 0 . tight . fillW . fixedH h . gap 12 . itemsCenter) $ case currentItem pk of
+    Nothing -> labelWith (tight . fontMuted) " "
     Just item -> do
       let (folder, name) = T.breakOnEnd "/" (relative (pkRoot pk) (itemPath item))
           pv = pkPreview pk
@@ -407,13 +407,12 @@ previewHeading h pk =
             | pvMore pv = "More than " <> showT n <> " lines"
             | n == 1 = "1 line"
             | otherwise = showT n <> " lines"
-      rowWith (tight . gap 0 . alignMiddle) $ do
-        unless (T.null folder) $ labelWith (tight . fontMuted . alignMiddle) folder
-        labelWith (tight . fontSemiBold . alignMiddle) name
-      flex
+      rowWith (fillW . minW 0 . tight . gap 0 . itemsCenter) $ do
+        unless (T.null folder) $ labelWith (maxW 240 . singleLine . ellipsisStart . tight . fontMuted) folder
+        labelWith (fillW . minW 0 . singleLine . ellipsisEnd . tight . fontSemiBold) name
       when (T.null (pvNote pv) && pvOf pv == Just (itemPath item)) $ do
-        labelWith (tight . fontMuted . alignMiddle) lines'
-        labelWith (tight . fontMuted . alignMiddle) (langName (languageFor (itemPath item)))
+        labelWith (tight . fontMuted . fontTabular) lines'
+        labelWith (tight . fontMuted) (langName (languageFor (itemPath item)))
 
 -- | The lines of the file, in a scroller on both axes: the wheel, Ctrl+D and
 -- Ctrl+U move it. A preview that has just been read opens on what it is

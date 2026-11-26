@@ -15,6 +15,7 @@ module Ned.View.Code
 import Data.Text (Text)
 import qualified Data.Text as T
 import NanoUI
+import NanoUI.Widgets.Custom (DrawOp (..))
 import Ned.Highlight (Span (..), TokenKind (..))
 import Ned.Text (cellsAt)
 import Ned.Theme (colGutterActive, colGutterText, tokenColor, tokenWeight)
@@ -34,7 +35,7 @@ cellX :: Grid -> Int -> Float
 cellX g c = gridX g + fromIntegral c * gridCellW g
 
 codeFont :: Float -> TokenKind -> TextFont
-codeFont size kind = TextFont size FontMono (tokenWeight kind) FontStyleNormal DecorationNone
+codeFont size kind = TextFont size FontMono (tokenWeight kind) FontStyleNormal DecorationNone False
 
 -- | The draw ops of a line's spans, with its top at @y@. A run of plain ASCII
 -- in the normal weight is one op; anything else is placed a character at a

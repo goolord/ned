@@ -44,7 +44,21 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import NanoUI
 import NanoUI.Backend.Sdl (openUrl)
-import qualified NanoUI as G (GridNode (..))
+import NanoUI.Widgets.Custom (DrawOp (..), drawingVersioned)
+import NanoUI.Widgets.PaneGrid
+  ( GridAxis (..)
+  , PaneGridConfig (..)
+  , PaneGridCtx (..)
+  , PaneGridDrop
+  , pgdRect
+  , PaneGridResponse (..)
+  , PaneTree (..)
+  , PaneView (..)
+  , defaultPaneGridConfig
+  , paneDragHandle
+  , paneGrid
+  )
+import qualified NanoUI.Widgets.PaneGrid as G (GridNode (..))
 import NanoUI.Markdown (Block (CodeBlock), MarkdownConfig (..), MarkdownDoc, appendMarkdown, defaultMarkdownConfig, markdownConfigured, parseMarkdown)
 import Ned.App.Commands
 import Ned.App.Frame
@@ -307,7 +321,7 @@ hoverPopup ref caret = do
   a <- readApp ref
   let shown = [tip | Just (at, tip) <- [appHover a], at == hoverAt a]
   (resp, _) <-
-    popupWith' (constVar (not (null shown))) (defaultPopupConfig (AnchorRect caret)) {cfgPlacement = PlacementBelow} (fixedW 560 . maxH 420) $
+    popupWith' (constVar (not (null shown))) (defaultPopupConfig (AnchorRect caret)) {popupPlacement = PlacementBelow} (fixedW 560 . maxH 420) $
       for_ shown $ \case
         TipDoc doc -> scrollWith fillW (void (markdownConfigured (appMarkdownLayout a) (codeColoured (edLang (appEditor a))) doc))
         TipDiagnostics ds -> scrollWith (tight . gap 10 . fillW) (mapM_ diagnosticTip ds)
@@ -344,7 +358,7 @@ codeBlock name lang code = do
   size <- uiFontSize
   styled (panelStyle (background (styleBg (themeInput theme)) . borderColor (themeSeparator theme) . cornerRadius 6)) $
     panelWith (padXY 10 8 . gap 4 . fillW) $ do
-      scope $ rowWith (tight . fillW . alignMid) $ do
+      scope $ rowWith (tight . fillW . alignMiddle) $ do
         labelWith (tight . fontMuted . fontSizeScale 0.8) name
         flex
         whenM (styled subtle (buttonWith (padXY 6 1 . fontSize (0.8 * size)) "Copy")) $
@@ -437,7 +451,7 @@ trackWindow ref = do
   if not started
     then do
       writeVar startedVar True
-      when (layoutMaximized layout) maximizeWindowUi
+      when (layoutMaximized layout) maximizeWindow
     else unless (winMinimized win) $
       modifyApp ref $ \a ->
         a
@@ -596,7 +610,7 @@ tabGhost held docs target = do
                  , DrawTextStyled
                      (mx + 18)
                      (my + 16 + (28 - fmLineHeight fm) / 2)
-                     (TextFont 0 FontRegular WeightNormal FontStyleNormal DecorationNone)
+                     (TextFont 0 FontRegular WeightNormal FontStyleNormal DecorationNone False)
                      title
                      (withAlpha (styleFg (themePanel theme)) 0.6)
                  ]

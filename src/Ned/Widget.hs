@@ -26,7 +26,8 @@ module Ned.Widget
   , fileIcon
   ) where
 
-import NanoUI (Color, DrawOp (..), Rect (..))
+import NanoUI (Color, Rect (..))
+import NanoUI.Widgets.Custom (DrawOp (..))
 -- The full record, for the scale the font snaps its glyphs to.
 import NanoUI.Backend (FontMetrics (..))
 import Ned.Text (clamp)

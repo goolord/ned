@@ -27,7 +27,7 @@ import Ned.File (Eol (..), FileFormat (..), Loaded (..), loadFile, saveFile)
 import Ned.Highlight
 import Ned.Picker (Item (..), Source (..), fileSource, grepSource, relative)
 import Ned.Picker.Grep (grepHit)
-import NanoUI (GridAxis (..), GridNode (..))
+import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
 import System.Directory (createDirectoryIfMissing, findExecutable, getTemporaryDirectory, removeFile, removePathForcibly)
 import System.Exit (exitFailure)
 import System.FilePath ((</>))

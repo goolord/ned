@@ -18,7 +18,7 @@ import Data.Aeson.Micro (Object, Parser, Value, decodeStrict, encodeStrict, obje
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import NanoUI (Size (..))
-import qualified NanoUI as G (GridAxis (..), GridNode (..))
+import qualified NanoUI.Widgets.PaneGrid as G (GridAxis (..), GridNode (..))
 import Ned.App.State
 import Ned.FileTree (minTreeWidth)
 import System.Directory (XdgDirectory (..), createDirectoryIfMissing, getXdgDirectory, renameFile)
@@ -121,6 +121,7 @@ layoutJson app =
 
 gridNodeValue :: G.GridNode -> Value
 gridNodeValue (G.Pane paneId) = object ["pane" .= paneId]
+gridNodeValue (G.PaneTabs _ active _) = object ["pane" .= active]
 gridNodeValue (G.Split splitId axis ratio first second) =
   object
     [ "split" .= splitId

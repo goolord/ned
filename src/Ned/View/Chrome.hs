@@ -29,10 +29,13 @@ import qualified Data.Text as T
 import Data.Primitive.SmallArray (smallArrayFromList)
 import Data.Word (Word64)
 import NanoUI
+import NanoUI.Chrome (CaptionConfig (..), WindowFrame (..), captionBarHeight, defaultCaptionConfig, windowFrame)
+import NanoUI.Input (inputKeysElem)
 import qualified NanoUI.Adornment as A
 import NanoUI.Backend.Sdl (CaptionOptions (..), defaultCaptionOptions, defaultResizeBorder, windowCaptionWith)
 import NanoUI.Shortcut (Shortcut)
 import qualified NanoUI.Shortcut as K
+import NanoUI.Widgets.Custom (DrawOp (..), drawingVersioned)
 import Ned.App.Commands
 import Ned.App.State
 import Ned.Buffer (Buffer)
@@ -114,7 +117,7 @@ titleBar ref app = do
         flex
         -- The same words the desktop has for the window, since this bar is
         -- now the only place they are written.
-        labelWith (tight . fontMuted . alignMid) (titleFor app)
+        labelWith (tight . fontMuted . alignMiddle) (titleFor app)
         flex
         -- The window's three buttons sit against each other and against the
         -- end of the bar, as a window's own do, so they are in a row of
@@ -144,7 +147,7 @@ titleBar ref app = do
 -- against it, so that the close button reaches the corner the way every
 -- other window's does.
 titleBarPad :: Layout -> Layout
-titleBarPad l = l {layoutPadding = Padding 6 0 0 0}
+titleBarPad = padLRTB 6 0 0 0
 
 -- | The menu bar's buttons and the menus that hang from them, and where each
 -- button is, which is where the window cannot be dragged by.
@@ -164,7 +167,7 @@ menus ref app = traverse entry (appMenus ref app)
     entry (title, body) = do
       let isOpen = open == title
       btn <- menuButtonWith' fillH title isOpen
-      let cfg = (defaultPopupConfig (AnchorRect (respRect btn))) {cfgPlacement = PlacementBelow, cfgOffset = 0}
+      let cfg = (defaultPopupConfig (AnchorRect (respRect btn))) {popupPlacement = PlacementBelow, popupOffset = 0}
       when (respClicked btn) (setOpen (if isOpen then "" else title))
       when (not isOpen && not (T.null open) && respHovered btn) (setOpen title)
       (popupResp, _) <- popup' (constVar isOpen) cfg (columnWith (tight . gap 0) body)
@@ -384,17 +387,17 @@ editorBar ref app = case appBar app of
       -- Centred on the bar's middle line, whose height is the taller find
       -- field's.
       let matching = appFindMatching app
-      (_, exact) <- withValue (B.matchExact matching) (checkboxWith alignMid "Match case")
-      (_, word) <- withValue (B.matchWord matching) (checkboxWith alignMid "Whole word")
+      (_, exact) <- withValue (B.matchExact matching) (checkboxWith alignMiddle "Match case")
+      (_, word) <- withValue (B.matchWord matching) (checkboxWith alignMiddle "Whole word")
       let matching' = B.Matching exact word
       when (matching' /= matching) (modifyApp ref (\a -> a {appFindMatching = matching'}))
       separator
       -- The buttons are subtle: a toolbar row does not want three filled
       -- grey chips, only the press and the hover to be seen.
       styled subtle $ do
-        whenM (buttonWith (tight . alignMid) "Previous") (findMatch ref False)
-        whenM (buttonWith (tight . alignMid) "Next") (findMatch ref True)
-        whenM (buttonWith (tight . alignMid) "Close") (closeBar ref)
+        whenM (buttonWith (tight . alignMiddle) "Previous") (findMatch ref False)
+        whenM (buttonWith (tight . alignMiddle) "Next") (findMatch ref True)
+        whenM (buttonWith (tight . alignMiddle) "Close") (closeBar ref)
       enter <- pressedEnter
       shift <- heldShift
       when enter $
@@ -403,8 +406,8 @@ editorBar ref app = case appBar app of
     barRow "Go to line" (appGotoText app) $ \txt -> do
       when (txt /= appGotoText app) (modifyApp ref (\a -> a {appGotoText = txt}))
       separator
-      go <- styled subtle (buttonWith (tight . alignMid) "Go")
-      whenM (styled subtle (buttonWith (tight . alignMid) "Close")) (closeBar ref)
+      go <- styled subtle (buttonWith (tight . alignMiddle) "Go")
+      whenM (styled subtle (buttonWith (tight . alignMiddle) "Close")) (closeBar ref)
       enter <- pressedEnter
       when (enter || go) $
         case readMaybe (T.unpack (T.strip txt)) of
@@ -423,8 +426,8 @@ editorBar ref app = case appBar app of
     -- for rather than as one muted place more among the grey.
     barRow name value rest = do
       separator
-      rowWith (padXY 12 5 . tight . fillW . gap 8 . alignMid) $ do
-        labelWith (tight . fontSemiBold . alignMid) name
+      rowWith (padXY 12 5 . tight . fillW . gap 8 . alignMiddle) $ do
+        labelWith (tight . fontSemiBold . alignMiddle) name
         (resp, txt) <- withValue value textInput'
         keepFocus resp
         when (respPressed resp) (modifyApp ref (\a -> a {appBarFocus = True}))

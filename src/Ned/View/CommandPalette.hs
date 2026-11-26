@@ -14,6 +14,7 @@ import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import NanoUI
+import NanoUI.Input (foldInputKeys)
 import Ned.App.Commands
 import Ned.App.State
 import Ned.Text (clamp)
@@ -45,7 +46,7 @@ paletteBody size rowH pageSize commands state = do
       inputConfig =
         defaultTextInputConfig
           { ticPlaceholder = "Type to search commands"
-          , ticLayout = (fillW . fixedH (size + 16) . fontSize size) defaultLayout
+          , ticLayout = fillW . fixedH (size + 16) . fontSize size
           }
   (inputResp, query) <- styled searchStyle (withValue (paletteQuery state) (textInputConfigured' inputConfig))
   holdFocus (respId inputResp)

@@ -22,6 +22,8 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import NanoUI
+import NanoUI.Monad (nextId)
+import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), KeyClaim (..), customWidgetWithId, defaultCustomWidgetSpec)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Complete (Candidate (..), Completion (..), Source, menuLimit)
@@ -100,7 +102,7 @@ editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
           }
       part which cursor layout =
         defaultCustomWidgetSpec
-          { widgetLayout = layout defaultLayout
+          { widgetLayout = layout
           , widgetDraw = \_ r -> drawEditor which scene r
           , widgetContent = editorSceneKey which scene
           , widgetCursor = Just (\_ _ _ -> cursor)

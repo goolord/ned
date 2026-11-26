@@ -22,7 +22,7 @@ import Control.Exception (finally)
 import Control.Monad (foldM)
 import Data.IORef (newIORef, readIORef)
 import qualified Data.Text as T
-import NanoUI (tomorrowNightMinDarkTheme)
+import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Backend.Sdl
 import Ned.App.Commands (fontFor)
 import Ned.App.Layout

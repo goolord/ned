@@ -35,7 +35,8 @@ import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.NanoRope.Measured as Rope
-import NanoUI (Input (..), Key (..), Modifiers (..), NanoUI, foldInputKeys, getClipboard, inputKeysElem, setClipboard)
+import NanoUI (Input (..), Key (..), Modifiers (..), NanoUI, getClipboard, setClipboard)
+import NanoUI.Input (foldInputKeys, inputKeysElem)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Editor.Keys (applyKeys)

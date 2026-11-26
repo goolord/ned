@@ -43,6 +43,7 @@ import Data.Primitive.SmallArray (indexSmallArray, sizeofSmallArray)
 import qualified Data.Text as T
 -- 'Row' here is a row of the tree, not nano-ui's layout direction.
 import NanoUI hiding (Row)
+import NanoUI.Input (foldInputKeys)
 import Ned.Editor.Vim (P (..), Request, appStep)
 import Ned.FileTree.Model
 import Ned.Text (clamp)
@@ -88,12 +89,12 @@ treeFrame vim wantFocus rect lineH ft0 = do
       bar = treeScroller rect rowCount viewRows
       pointedRow = floor (ftScroll ft0 + realToFrac (localY / lineH)) :: Int
 
-      pressedNow = (inputMousePressed inp || inputMouseRightPressed inp) && inside
+      pressedNow = (pressedIn MouseLeft inp || pressedIn MouseRight inp) && inside
 
       -- The pointer. A press on a folder opens or closes it, and one on a
       -- file opens the file.
       (ftMouse, openedByMouse)
-        | inputMousePressed inp && overBar =
+        | pressedIn MouseLeft inp && overBar =
             let grab = thumbGrab bar (ftScroll ft0) localY
              in (ft0 {ftDrag = DragThumb grab, ftScroll = thumbScroll bar grab localY}, Nothing)
         | pressedNow =
@@ -101,13 +102,13 @@ treeFrame vim wantFocus rect lineH ft0 = do
               Nothing -> (ft0, Nothing)
               Just hit ->
                 let picked = ft0 {ftSelected = Just (rowPath hit)}
-                 in if inputMouseRightPressed inp
+                 in if pressedIn MouseRight inp
                       then (picked, Nothing)
                       else
                         if rowDir hit
                           then (toggle (rowPath hit) picked, Nothing)
                           else (picked, Just (rowPath hit))
-        | not (inputMouseDown inp) =
+        | not (heldIn MouseLeft inp) =
             (case ftDrag ft0 of DragThumb _ -> ft0 {ftDrag = DragNone}; _ -> ft0, Nothing)
         | otherwise = case ftDrag ft0 of
             DragThumb grab -> (ft0 {ftScroll = thumbScroll bar grab localY}, Nothing)

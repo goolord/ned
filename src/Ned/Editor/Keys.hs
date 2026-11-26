@@ -20,6 +20,7 @@ import Data.Bifunctor (first)
 import Data.Maybe (isJust)
 import qualified Data.Text as T
 import NanoUI
+import NanoUI.Input (foldInputKeys)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Complete

@@ -22,6 +22,8 @@ import Data.Text (Text)
 import qualified Data.Text as T
 -- 'Row' here is a row of the tree, not nano-ui's layout direction.
 import NanoUI hiding (Row)
+import NanoUI.Monad (nextId)
+import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), customWidgetWithId, defaultCustomWidgetSpec)
 import Ned.Editor.Vim (Request)
 import Ned.FileTree
 import Ned.Theme (TreeColors (..), languageTint, treeColors)
@@ -56,7 +58,7 @@ fileTreePanel header vim wantFocus current ft0 =
     -- set at full strength and semibold: it names the thing the panel is
     -- about, and muted grey had it reading as a row that could not be
     -- clicked.
-    header (padXY treeHeaderPad 6 . tight . fillW . gap 4 . alignMid) $
+    header (padXY treeHeaderPad 6 . tight . fillW . gap 4 . alignMiddle) $
       labelWith (tight . fontSemiBold) (rootName ft0)
     separator
     treeRows vim wantFocus current ft0
@@ -98,7 +100,7 @@ treeRows vim wantFocus current ft0 = do
     customWidgetWithId
       wid
       defaultCustomWidgetSpec
-        { widgetLayout = (grow . fillH) defaultLayout
+        { widgetLayout = grow . fillH
         , widgetDraw = \cdc r -> drawTree cdc scene r
         , widgetContent = treeSceneKey scene
         , widgetCursor = Just (\_ _ _ -> UiCursorDefault)
@@ -158,7 +160,7 @@ drawTree cdc sc rect@(Rect x y w h) =
     yOff = realToFrac (fromIntegral first - tsScroll sc) * lineH
     rowY i = y + yOff + fromIntegral (i - first) * lineH
     textY ry = ry + (lineH - fmLineHeight fm) / 2
-    font weight = TextFont 0 FontRegular weight FontStyleNormal DecorationNone
+    font weight = TextFont 0 FontRegular weight FontStyleNormal DecorationNone False
     -- The lane the scrollbar has, which is nothing until there is more to
     -- show than the view holds.
     lane = if fromIntegral count > tsViewRows sc then treeBarW else 0

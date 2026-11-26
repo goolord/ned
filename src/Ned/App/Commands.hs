@@ -112,6 +112,7 @@ import NanoUI
 import NanoUI.Backend.Sdl
 import NanoUI.Markdown (parseMarkdown)
 import qualified NanoUI.Shortcut as K
+import NanoUI.Widgets.PaneGrid (PaneGridDrop, commitPaneDrop)
 import Ned.App.State
 import Ned.Buffer (Buffer)
 import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), Reading, settingsFor)

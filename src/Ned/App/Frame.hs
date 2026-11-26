@@ -24,6 +24,7 @@ import Data.Word (Word64)
 import Data.Text (Text)
 import qualified Data.Text as T
 import NanoUI
+import NanoUI.Input (inputKeysElem)
 import NanoUI.Backend.Sdl
 import qualified NanoUI.Shortcut as K
 import Ned.App.Commands
@@ -120,7 +121,7 @@ syncTitle :: IORef App -> App -> NanoUI ()
 syncTitle ref app =
   when (titleFor app /= appTitle app) $ do
     modifyApp ref (\a -> a {appTitle = titleFor app})
-    setWindowTitleUi (titleFor app)
+    setWindowTitle (titleFor app)
 
 --------------------------------------------------------------------------------
 -- Whether the next frame draws

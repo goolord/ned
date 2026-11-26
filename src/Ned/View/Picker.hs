@@ -22,8 +22,10 @@ import qualified Data.Text as T
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import NanoUI
+import NanoUI.Input (foldInputKeys, inputKeysElem)
 import qualified NanoUI.Adornment as A
 import qualified NanoUI.Shortcut as K
+import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), customWidget, defaultCustomWidgetSpec)
 import Ned.Editor (cellWidth)
 import Ned.Highlight (TokenKind (..), langName, languageFor)
 import Ned.Picker
@@ -101,14 +103,14 @@ prompt size h pk = do
   -- A small button with no fill of its own, muted like the rest of what the
   -- field draws beside its text.
   let quiet t = subtle (buttonStyle (foreground (themeMuted t)) t)
-      clearButton = buttonConfigured defaultButtonConfig {bcLayout = (tight . fixedWH 20 20) defaultLayout, bcAdornments = A.leading (A.iconSized 12 clearIcon)} ""
+      clearButton = buttonConfigured defaultButtonConfig {bcLayout = tight . fixedWH 20 20, bcAdornments = A.leading (A.iconSized 12 clearIcon)} ""
       clear = whenM (styled quiet clearButton) (liftIO (writeIORef cleared True))
   (resp, typed) <-
     styled bare . withValue (pkTyped pk) $
       textInputConfigured'
         defaultTextInputConfig
           { ticPlaceholder = srcPrompt (pkSource pk)
-          , ticLayout = (fillW . fixedH h . fontSize size) defaultLayout
+          , ticLayout = fillW . fixedH h . fontSize size
           , ticAdornments =
               A.leading (A.iconSized 14 searchIcon)
                 <> A.trailing (A.affix counted)
@@ -170,7 +172,7 @@ rowsPane size fm cellW rowsW pk0 = do
   -- Escape puts the finder away, unless it is the Escape that closes the
   -- prompt's own right-click menu.
   closed <- takeEscape
-  metrics0 <- getScrollMetricsUi sid
+  metrics0 <- getScrollMetrics sid
   let lineH = rowHeight fm
       count = hitCount pk0
       -- Enter takes what the keyboard is on; the rest is walking the rows,
@@ -190,14 +192,14 @@ rowsPane size fm cellW rowsW pk0 = do
       offset0 = maybe 0 (v2Y . scrollOffset) metrics0
       pointed = floor ((v2Y (inputMousePos inp) - rectY viewport + offset0) / lineH) :: Int
       onRow = rectContains viewport (inputMousePos inp) && pointed >= 0 && pointed < count
-      pressed = onRow && inputMousePressed inp
+      pressed = onRow && pressedIn MouseLeft inp
       cursor = clamp 0 (max 0 (count - 1)) (if pressed then pointed else pkCursor pk0 + moved)
   -- Three rows a notch, a new query back at the top, and the row the keyboard
   -- moved to kept in view.
-  setScrollStepUi sid (3 * lineH)
-  when (pkToTop pk0) (scrollToUi sid (V2 0 0) ScrollInstant)
-  when (moved /= 0) (scrollRectIntoViewUi sid (Rect 0 (fromIntegral cursor * lineH) 1 lineH) ScrollNearest ScrollInstant)
-  offset <- maybe offset0 (v2Y . scrollOffset) <$> getScrollMetricsUi sid
+  setScrollStep sid (3 * lineH)
+  when (pkToTop pk0) (scrollTo sid (V2 0 0) ScrollInstant)
+  when (moved /= 0) (scrollRectIntoView sid (Rect 0 (fromIntegral cursor * lineH) 1 lineH) ScrollNearest ScrollInstant)
+  offset <- maybe offset0 (v2Y . scrollOffset) <$> getScrollMetrics sid
   let hovered = if onRow then pointed else -1
       first = clamp 0 (max 0 (count - 1)) (floor (offset / lineH))
       last' = min (count - 1) (first + ceiling (rectH viewport / lineH))
@@ -248,7 +250,7 @@ rowsPane size fm cellW rowsW pk0 = do
       inView = fromIntegral (max 0 (last' - first + 1)) * lineH
       below = fromIntegral (max 0 (count - last' - 1)) * lineH
   _ <-
-    borderless . scrollArea (tight . gap 0 . fillH . fixedW rowsW) $
+    borderless . scrollWith (tight . gap 0 . fillH . fixedW rowsW) $
       if count <= 0
         then scope $ columnWith (padXY (rowMark + rowPad) 6 . tight . fillW) $
           void (richTextWith (fillW . fontMuted) [inlineText emptyNote])
@@ -257,7 +259,7 @@ rowsPane size fm cellW rowsW pk0 = do
           _ <-
             customWidget
               defaultCustomWidgetSpec
-                { widgetLayout = (fillW . fixedH inView) defaultLayout
+                { widgetLayout = fillW . fixedH inView
                 , widgetDraw = \cdc r -> drawRows cdc scene r
                 , widgetContent = key
                 , widgetCursor = Just (\_ _ _ -> UiCursorDefault)
@@ -395,8 +397,8 @@ clipFront cells txt
 -- taken from the row, which for a grep hit is a line of code.
 previewHeading :: Float -> Picker -> NanoUI ()
 previewHeading h pk =
-  rowWith (padXY rowPad 0 . tight . fillW . fixedH h . gap 12 . alignMid) $ case currentItem pk of
-    Nothing -> labelWith (tight . fontMuted . alignMid) " "
+  rowWith (padXY rowPad 0 . tight . fillW . fixedH h . gap 12 . alignMiddle) $ case currentItem pk of
+    Nothing -> labelWith (tight . fontMuted . alignMiddle) " "
     Just item -> do
       let (folder, name) = T.breakOnEnd "/" (relative (pkRoot pk) (itemPath item))
           pv = pkPreview pk
@@ -405,13 +407,13 @@ previewHeading h pk =
             | pvMore pv = "More than " <> showT n <> " lines"
             | n == 1 = "1 line"
             | otherwise = showT n <> " lines"
-      rowWith (tight . gap 0 . alignMid) $ do
-        unless (T.null folder) $ labelWith (tight . fontMuted . alignMid) folder
-        labelWith (tight . fontSemiBold . alignMid) name
+      rowWith (tight . gap 0 . alignMiddle) $ do
+        unless (T.null folder) $ labelWith (tight . fontMuted . alignMiddle) folder
+        labelWith (tight . fontSemiBold . alignMiddle) name
       flex
       when (T.null (pvNote pv) && pvOf pv == Just (itemPath item)) $ do
-        labelWith (tight . fontMuted . alignMid) lines'
-        labelWith (tight . fontMuted . alignMid) (langName (languageFor (itemPath item)))
+        labelWith (tight . fontMuted . alignMiddle) lines'
+        labelWith (tight . fontMuted . alignMiddle) (langName (languageFor (itemPath item)))
 
 -- | The lines of the file, in a scroller on both axes: the wheel, Ctrl+D and
 -- Ctrl+U move it. A preview that has just been read opens on what it is
@@ -426,7 +428,7 @@ previewBody size fm cellW pk0
   | otherwise = scope $ do
       inp <- askInput
       sid <- currentId
-      metrics <- getScrollMetricsUi sid
+      metrics <- getScrollMetrics sid
       let lineH = lineHeight fm
           lns = pvLines pv
           count = sizeofSmallArray lns
@@ -448,11 +450,11 @@ previewBody size fm cellW pk0
               , gutterW + fromIntegral b * cellW > viewW ->
                   max 0 (fromIntegral a * cellW - (viewW - gutterW) / 3)
             _ -> 0
-      when (pvScroll pv < 0) (setScrollOffsetUi sid (V2 openX openY))
-      when (chorded inp 'd') (scrollPagesUi sid (V2 0 0.5) ScrollInstant)
-      when (chorded inp 'u') (scrollPagesUi sid (V2 0 (-0.5)) ScrollInstant)
-      setScrollStepUi sid (3 * lineH)
-      offX <- maybe 0 (v2X . scrollOffset) <$> getScrollMetricsUi sid
+      when (pvScroll pv < 0) (setScrollOffset sid (V2 openX openY))
+      when (chorded inp 'd') (scrollPages sid (V2 0 0.5) ScrollInstant)
+      when (chorded inp 'u') (scrollPages sid (V2 0 (-0.5)) ScrollInstant)
+      setScrollStep sid (3 * lineH)
+      offX <- maybe 0 (v2X . scrollOffset) <$> getScrollMetrics sid
       let scene =
             CodeScene
               { csPreview = pv
@@ -464,10 +466,10 @@ previewBody size fm cellW pk0
               , csViewW = viewW
               }
       _ <-
-        borderless . scrollArea2D (tight . gap 0 . grow . fillH) $
+        borderless . scroll2DWith (tight . gap 0 . grow . fillH) $
           customWidget
             defaultCustomWidgetSpec
-              { widgetLayout = fixedWH contentW contentH defaultLayout
+              { widgetLayout = fixedWH contentW contentH
               , widgetDraw = \_ r -> drawCode scene r
               , widgetContent = contentKeyOf [keyPart (pvVersion pv), keyPart (csScrollX scene), keyPart viewW]
               , widgetCursor = Just (\_ _ _ -> UiCursorDefault)

@@ -18,12 +18,14 @@ import qualified Data.Text.NanoRope.Measured as Rope
 import qualified Data.Vector as V
 import GHC.Clock (getMonotonicTime)
 import NanoUI
-import NanoUI.Backend (lineWidthIO, textInputArea)
+import NanoUI.Backend (lineWidthIO, textInputArea, withTheme)
 import NanoUI.Backend.Sdl
-import NanoUI.Input (emptyInput, inputKeysFromList)
+import NanoUI.Input (buttonsFromList, emptyInput, inputKeysFromList)
 import NanoUI.Internal.Context (Context (..))
 import NanoUI.Markdown (markdownSource, parseMarkdown)
 import NanoUI.Testing (cursorKindIs, needsRedraw, newPixelContext, uiCursorKind)
+import NanoUI.Themes (tomorrowNightMinDarkTheme)
+import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
 import Ned.App
 import Ned.App.State (Bar (..), Doc (..), Tip (..), WindowLayout (..), activeDoc, appDocs, closeDoc, docName, everyEditor, hoverAt, paneDocs, selectDoc)
 import qualified Ned.Buffer as B
@@ -1269,7 +1271,7 @@ selftestIn dir mfile say = do
           forM_ [1 :: Int .. 100] $ \i -> do
             (ctx', inp') <- syncDisplay ctx env base
             when (i == 100) (say ("  window is now " <> show (inputWindowSize inp')))
-            void (sdlDrawFrame ctx' (ui >> resizeWindowUi (Size (1500 + 8 * fromIntegral i) (900 + 4 * fromIntegral i))) env inp' True)
+            void (sdlDrawFrame ctx' (ui >> resizeWindow (Size (1500 + 8 * fromIntegral i) (900 + 4 * fromIntegral i))) env inp' True)
           t1 <- getMonotonicTime
           say (printf "100 resized frames, %s: %.1f ms (%.2f ms a frame)" (name :: String) ((t1 - t0) * 1000) ((t1 - t0) * 10))
     resizeRun "editor" (appView ref)

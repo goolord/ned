@@ -35,6 +35,7 @@ import Control.Monad (when)
 import Data.Bifunctor (first)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import NanoUI
+import NanoUI.Input (inputKeysElem)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Complete (Source, bufferSource, keywordSource, settleCompletion)
@@ -125,21 +126,21 @@ editorFrame focused others rect cellW fm ed0 = do
   -- The pointer: a press starts a selection or takes a thumb, and a held
   -- button carries on with whichever it started.
   let (drag1, bufPointed, scrollY1)
-        | inputMousePressed inp && overBar =
+        | pressedIn MouseLeft inp && overBar =
             let grab = thumbGrab bar (edScrollY ed0) localY
              in (DragThumb grab, buf1, thumbScroll bar grab localY)
-        | inputMousePressed inp && overHBar =
+        | pressedIn MouseLeft inp && overHBar =
             -- A press on the lane brings the thumb to the pointer, as the
             -- upright bar's does.
             let grab = thumbGrab hbar (realToFrac (edScrollX ed0)) localX
              in (DragThumbX grab, buf1, edScrollY ed0)
-        | inputMousePressed inp && overGutter =
+        | pressedIn MouseLeft inp && overGutter =
             -- A press on a line's number selects the line; with Shift, the
             -- lines from the selection's anchor to it.
             let ln = pointedLine (edScrollY ed0)
                 from = if modShift (inputModifiers inp) then B.lineOf buf1 (B.bufAnchor buf1) else ln
              in (DragLines from, B.selectLines from ln buf1, edScrollY ed0)
-        | inputMousePressed inp && inside =
+        | pressedIn MouseLeft inp && inside =
             -- The click count is the press's alone: the frames that hold the
             -- button report one click, so what the press took is kept in the
             -- drag, which goes on by words or by lines.
@@ -155,14 +156,14 @@ editorFrame focused others rect cellW fm ed0 = do
                   _ ->
                     let pressed = B.setCursor (modShift (inputModifiers inp)) off buf1
                      in (DragSelect (B.bufAnchor pressed), pressed, edScrollY ed0)
-        | inputMouseRightPressed inp && inside && not overBar =
+        | pressedIn MouseRight inp && inside && not overBar =
             -- A right press outside the selection moves the caret there, so
             -- that the menu it opens acts on what is under the pointer.
             let off = if overGutter then B.lineStart buf1 (pointedLine (edScrollY ed0)) else pointed (edScrollY ed0)
                 (selFrom, selTo) = B.selectionRange buf1
                 within = B.hasSelection buf1 && off >= selFrom && off <= selTo
              in (DragNone, if within then buf1 else B.setCursor False off buf1, edScrollY ed0)
-        | not (inputMouseDown inp) = (DragNone, buf1, edScrollY ed0)
+        | not (heldIn MouseLeft inp) = (DragNone, buf1, edScrollY ed0)
         | otherwise = case edDrag ed0 of
             DragThumb grab -> (DragThumb grab, buf1, thumbScroll bar grab localY)
             DragSelect from -> (DragSelect from, B.setCursor True (pointed edgeScrolled) (B.setCursor False from buf1), edgeScrolled)
@@ -258,7 +259,7 @@ editorFrame focused others rect cellW fm ed0 = do
             , edLexCache = lexCache
             , edReveal = False
             , edViewLines = max 1 (floor viewL - 1)
-            , edPressed = (inputMousePressed inp || inputMouseRightPressed inp) && inside
+            , edPressed = (pressedIn MouseLeft inp || pressedIn MouseRight inp) && inside
             }
       , efGeometry = g
       , efLexStart = lexStart

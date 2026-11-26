@@ -67,7 +67,8 @@ import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Word (Word64)
-import NanoUI (DragHandle, DragPhase (..), GridNode, Size (..), Stream, V2 (..), newStream)
+import NanoUI (DragHandle, DragPhase (..), Size (..), Stream, V2 (..), newStream)
+import NanoUI.Widgets.PaneGrid (GridNode)
 import NanoUI.Backend.Sdl (FileDialogId)
 import NanoUI.Markdown (MarkdownCache, MarkdownDoc, newMarkdownCache)
 import qualified Ned.Buffer as B

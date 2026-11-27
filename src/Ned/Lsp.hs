@@ -3,6 +3,7 @@
 module Ned.Lsp
   ( Servers
   , newServers
+  , stopServers
   , Server
   , serverFor
   , didNotStart
@@ -22,8 +23,8 @@ module Ned.Lsp
 import Control.Applicative ((<|>))
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar
-import Control.Exception (SomeException, throwIO, try)
-import Control.Monad (forever, void, (<=<))
+import Control.Exception (SomeException, finally, onException, throwIO, try)
+import Control.Monad (forever, unless, void, (<=<))
 import Data.Aeson.Micro (Value (..), decodeStrict, encodeStrict, object, (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
@@ -37,15 +38,25 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Numeric (readHex, showHex)
-import System.FilePath (isPathSeparator)
+import System.FilePath (isPathSeparator, takeFileName)
+import System.Info (os)
 import System.IO
-import System.Process (CreateProcess (..), StdStream (..), createProcess, proc)
+import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, proc, shell, terminateProcess)
 
 -- | Active language servers keyed by @(command, root)@; 'Nothing' marks a failed start.
-type Servers = MVar (Map ([String], FilePath) (Maybe Server))
+data Servers = Servers
+  { srvsMap :: !(MVar (Map ([String], FilePath) (Maybe Server)))
+  , srvsLive :: !(IORef (Bool, Int, Map Int ProcessHandle))
+  }
 
 newServers :: IO Servers
-newServers = newMVar Map.empty
+newServers = Servers <$> newMVar Map.empty <*> newIORef (False, 0, Map.empty)
+
+-- | Terminate all running or starting language servers without blocking on in-flight startups.
+stopServers :: Servers -> IO ()
+stopServers (Servers _ live) = do
+  ps <- atomicModifyIORef' live $ \(_, next, m) -> ((True, next, Map.empty), Map.elems m)
+  mapM_ (void . try @SomeException . terminateProcess) ps
 
 data Server = Server
   { srvIn :: !(MVar Handle)
@@ -53,6 +64,8 @@ data Server = Server
   , srvWaiting :: !(IORef (Maybe (Map Int (MVar (Either Text Value))))) -- ^ Pending requests; 'Nothing' once stopped.
   , srvDocs :: !(MVar (Map FilePath (Int, Text)))                        -- ^ Last synced @(version, text)@ per file.
   , srvDiagnosed :: !(FilePath -> [Diagnostic] -> IO ())
+  , srvProc :: !ProcessHandle
+  , srvProcKey :: !Int
   }
 
 data Diagnostic = Diagnostic
@@ -73,39 +86,91 @@ severityName = \case
 
 -- | Return a running server for @(cmd, root)@, starting or restarting it if needed.
 serverFor :: Servers -> (FilePath -> [Diagnostic] -> IO ()) -> [String] -> FilePath -> IO Server
-serverFor servers diagnosed cmd root = either throwIO pure <=< modifyMVar servers $ \running -> do
+serverFor servers diagnosed cmd root = either throwIO pure <=< modifyMVar (srvsMap servers) $ \running -> do
   let fresh =
-        try @SomeException (start diagnosed cmd root) <&> \r ->
+        try @SomeException (start servers diagnosed cmd root) <&> \r ->
           (Map.insert (cmd, root) (either (const Nothing) Just r) running, r)
   case Map.lookup (cmd, root) running of
     Just (Just s) ->
       readIORef (srvWaiting s) >>= \case
         Just _ -> pure (running, Right s)
-        Nothing -> fresh
+        Nothing -> stopServer servers s >> fresh
     _ -> fresh
 
 didNotStart :: Servers -> [String] -> FilePath -> IO Bool
 didNotStart servers cmd root =
-  withMVar servers $ \running -> case Map.lookup (cmd, root) running of
+  withMVar (srvsMap servers) $ \running -> case Map.lookup (cmd, root) running of
     Nothing -> pure False
     Just Nothing -> pure True
     Just (Just s) -> isNothing <$> readIORef (srvWaiting s)
 
-start :: (FilePath -> [Diagnostic] -> IO ()) -> [String] -> FilePath -> IO Server
-start diagnosed cmd root = do
-  (prog, args) <- case cmd of
-    p : as -> pure (p, as)
-    [] -> ioError (userError "the shell to run language servers in is empty")
-  (Just hin, Just hout, _, _) <- createProcess (proc prog args) {cwd = Just root, std_in = CreatePipe, std_out = CreatePipe}
-  mapM_ (`hSetBinaryMode` True) [hin, hout]
-  s <- Server <$> newMVar hin <*> newIORef 0 <*> newIORef (Just Map.empty) <*> newMVar Map.empty <*> pure diagnosed
+start :: Servers -> (FilePath -> [Diagnostic] -> IO ()) -> [String] -> FilePath -> IO Server
+start servers diagnosed cmd root = do
+  cp <- serverProcess cmd
+  -- Redirect all standard handles so Windows sets CREATE_NO_WINDOW and does not flash a console.
+  (Just hin, Just hout, Just herr, ph) <-
+    createProcess
+      cp
+        { cwd = Just root
+        , std_in = CreatePipe
+        , std_out = CreatePipe
+        , std_err = CreatePipe
+        , use_process_jobs = True
+        }
+  tok <- atomicModifyIORef' (srvsLive servers) $ \(closed, next, m) ->
+    if closed
+      then ((True, next, m), Nothing)
+      else ((False, next + 1, Map.insert next ph m), Just next)
+  key <- case tok of
+    Just k -> pure k
+    Nothing -> do
+      void (try @SomeException (terminateProcess ph))
+      mapM_ (void . try @SomeException . hClose) [hin, hout, herr]
+      ioError (userError "the language server stopped")
+  mapM_ (`hSetBinaryMode` True) [hin, hout, herr]
+  void . forkIO $ drainStderr herr
+  s <- Server <$> newMVar hin <*> newIORef 0 <*> newIORef (Just Map.empty) <*> newMVar Map.empty <*> pure diagnosed <*> pure ph <*> pure key
   void . forkIO $ do
     _ <- try @SomeException (forever (readMessage hout >>= answer s))
     waiting <- atomicModifyIORef' (srvWaiting s) (Nothing,)
     mapM_ (mapM_ (`putMVar` Left "the language server stopped")) waiting
-  _ <- orFail =<< call s "initialize" (object ["processId" .= Null, "rootUri" .= pathUri root, "capabilities" .= capabilities])
-  notify s "initialized" (object [])
+    void (try @SomeException (hClose hout))
+  (`onException` stopServer servers s) $ do
+    _ <- orFail =<< call s "initialize" (object ["processId" .= Null, "rootUri" .= pathUri root, "capabilities" .= capabilities])
+    notify s "initialized" (object [])
   pure s
+
+-- | Use 'shell' for Windows @cmd /c@ so 'process' does not quote @/c@ and the command string.
+serverProcess :: [String] -> IO CreateProcess
+serverProcess = \case
+  [] -> ioError (userError "the shell to run language servers in is empty")
+  [prog, flag, line]
+    | os == "mingw32"
+    , map toLower (takeFileName prog) `elem` ["cmd", "cmd.exe"]
+    , map toLower flag == "/c" ->
+        pure (shell line)
+  prog : args -> pure (proc prog args)
+
+-- | Forward server stderr when attached, and keep draining once stderr is unavailable (Windows GUI).
+drainStderr :: Handle -> IO ()
+drainStderr h = void (try @SomeException (go True)) `finally` void (try @SomeException (hClose h))
+  where
+    go forward = do
+      chunk <- BS.hGetSome h 4096
+      unless (BS.null chunk) $ do
+        forward' <-
+          if forward
+            then either (const False) (const True) <$> try @SomeException (BS.hPut stderr chunk >> hFlush stderr)
+            else pure False
+        go forward'
+
+stopServer :: Servers -> Server -> IO ()
+stopServer servers s = do
+  atomicModifyIORef' (srvsLive servers) $ \(closed, next, m) -> ((closed, next, Map.delete (srvProcKey s) m), ())
+  waiting <- atomicModifyIORef' (srvWaiting s) (Nothing,)
+  mapM_ (mapM_ (`putMVar` Left "the language server stopped")) waiting
+  void (try @SomeException (terminateProcess (srvProc s)))
+  void (try @SomeException (withMVar (srvIn s) hClose))
 
 capabilities :: Value
 capabilities = object ["textDocument" .= object ["hover" .= object ["contentFormat" .= (["markdown", "plaintext"] :: [Text])]]]

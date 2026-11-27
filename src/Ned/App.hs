@@ -19,6 +19,7 @@ import Ned.App.State
 import Ned.App.Workspace (loadWorkspaceHistory, recordWorkspacePath, saveWorkspaceHistory, workspaceHistoryPath)
 import Ned.Config
 import qualified Ned.FileTree as FT
+import Ned.Lsp (stopServers)
 import Ned.View (appView, blankView, tracedView)
 import System.Directory (doesDirectoryExist)
 import System.Environment (lookupEnv)
@@ -65,4 +66,4 @@ runNed paths = do
       , sdlAppMonoFont = fontFor (sdlAppMonoFont defaultSdlOptions) (cfgBufferFont cfg)
       }
     view
-    `finally` (readIORef ref >>= saveLayout layout)
+    `finally` (readIORef ref >>= \a -> stopServers (appServers a) `finally` saveLayout layout a)

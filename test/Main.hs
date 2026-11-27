@@ -2,8 +2,11 @@
 module Main (main) where
 
 import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar, threadDelay, tryTakeMVar)
-import Control.Monad (forM_, unless)
+import Control.Exception (SomeException, bracket, try)
+import Control.Monad (forM_, unless, void)
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BC
+import Data.Char (toLower)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (sortOn)
 import Data.Maybe (isJust, isNothing)
@@ -30,16 +33,27 @@ import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), defa
 import Ned.Editor.Vim (Clip (..), Mode (..), Request (..), Vim (..), feedKeys, newVim, vimSettle)
 import Ned.File (Eol (..), FileFormat (..), Loaded (..), loadFile, saveFile)
 import Ned.Highlight
+import qualified Ned.Lsp as Lsp
 import Ned.Picker (Item (..), Source (..), fileSource, grepSource, relative)
 import Ned.Picker.Grep (grepHit)
 import Ned.Theme (vimModeColor)
 import System.Directory (createDirectoryIfMissing, findExecutable, getTemporaryDirectory, removeFile, removePathForcibly)
+import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
 import System.FilePath (addTrailingPathSeparator, (</>))
+import System.Info (os)
+import System.IO (hFlush, hSetBinaryMode, stdin, stdout)
 import System.Timeout (timeout)
 
 main :: IO ()
-main = do
+main =
+  getArgs >>= \case
+    ["--mock-lsp"] -> mockLsp
+    ["--mock-lsp-stall"] -> void (try @SomeException (BS.hGetContents stdin))
+    _ -> runTests
+
+runTests :: IO ()
+runTests = do
   failures <- newIORef (0 :: Int)
   let check :: (Eq a, Show a) => String -> a -> a -> IO ()
       check = expect failures
@@ -579,10 +593,57 @@ main = do
   findTagsFile (tagsDir </> "a" </> "b") >>= check "findTagsFile walks ancestors" (Just (tagsDir </> "tags"))
   removePathForcibly tagsDir
 
+  -- Language server ----------------------------------------------------------
+  exe <- getExecutablePath
+  let mockCmd flag =
+        map T.unpack (fsServerShell (cfgFiles defaultConfig))
+          <> [if os == "mingw32" then "\"" <> exe <> "\" " <> flag else "'" <> exe <> "' " <> flag]
+  lspReply <-
+    timeout 10000000 . bracket Lsp.newServers Lsp.stopServers $ \servers -> do
+      srv <- Lsp.serverFor servers (\_ _ -> pure ()) (mockCmd "--mock-lsp") tmp
+      Lsp.hover srv (tmp </> "a.hs") (0, 0)
+  check "LSP launches through default shell and answers hover" (Just (Just "mock hover")) lspReply
+  stallDone <- newEmptyMVar
+  stallServers <- Lsp.newServers
+  _ <- forkIO $ do
+    _ <- try @SomeException (Lsp.serverFor stallServers (\_ _ -> pure ()) (mockCmd "--mock-lsp-stall") tmp)
+    putMVar stallDone ()
+  threadDelay 150000
+  Lsp.stopServers stallServers
+  timeout 3000000 (takeMVar stallDone) >>= check "stopServers interrupts in-flight startup" (Just ())
+
   n <- readIORef failures
   if n == 0
     then putStrLn "ned-test: all passed"
     else putStrLn ("ned-test: " <> show n <> " failed") >> exitFailure
+
+mockLsp :: IO ()
+mockLsp = do
+  mapM_ (`hSetBinaryMode` True) [stdin, stdout]
+  void (try @SomeException loop)
+  where
+    readMsg = headers Nothing
+      where
+        headers len = do
+          l <- BC.filter (/= '\r') <$> BC.hGetLine stdin
+          case BC.break (== ':') l of
+            ("", _) -> maybe (headers Nothing) (BS.hGet stdin) len
+            (name, rest)
+              | BC.map toLower name == "content-length"
+              , Just (n, _) <- BC.readInt (BC.dropWhile (== ' ') (BS.drop 1 rest)) ->
+                  headers (Just n)
+              | otherwise -> headers len
+    reply body = do
+      BS.hPut stdout (BC.pack ("Content-Length: " <> show (BS.length body) <> "\r\n\r\n") <> body)
+      hFlush stdout
+    loop = do
+      body <- readMsg
+      if "\"initialize\"" `BS.isInfixOf` body
+        then reply "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}" >> loop
+        else
+          if "\"textDocument/hover\"" `BS.isInfixOf` body
+            then reply "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"contents\":\"mock hover\"}}" >> loop
+            else loop
 
 text :: Buffer -> Text
 text = Rope.toText . B.bufRope

@@ -197,7 +197,7 @@ treeColors theme =
 -- | File icon tint grouped by language family.
 languageTint :: Theme -> FilePath -> Color
 languageTint theme path = case langName (languageFor path) of
-  l | l `elem` ["Haskell", "Cabal", "Nix"] -> themePurple theme
+  l | l `elem` ["Haskell", "Cabal", "Dhall", "Nix"] -> themePurple theme
   l | l `elem` ["C", "C++", "C#", "Rust", "Go", "Zig", "Java"] -> themeOrange theme
   l | l `elem` ["JavaScript", "TypeScript", "Python", "Lua", "Shell", "PowerShell", "SQL"] -> themeYellow theme
   l | l `elem` ["JSON", "TOML", "YAML", "XML", "CSS", "HTML", "Dockerfile", "Makefile"] -> themeGreen theme

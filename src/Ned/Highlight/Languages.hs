@@ -28,9 +28,11 @@ plainText =
     , langStrings = []
     , langMultiStrings = []
     , langStringGaps = False
+    , langInterpolation = False
     , langCharLiterals = False
     , langKeywords = Set.empty
     , langTypes = Set.empty
+    , langBuiltins = Set.empty
     , langCapitalTypes = False
     , langCalls = False
     , langApplication = False
@@ -38,6 +40,7 @@ plainText =
     , langIdentExtra = []
     , langDirectives = False
     , langHeadings = False
+    , langDhall = False
     }
 
 cLike :: Lang
@@ -72,6 +75,7 @@ languages =
     | (keys, lang) <-
         [ (".hs .lhs .hsc", haskell)
         , (".cabal .project", cabal)
+        , (".dhall", dhall)
         , (".c .h", cLang)
         , (".cc .cpp .cxx .hpp .hh", cpp)
         , (".rs", rust)
@@ -130,6 +134,38 @@ cabal =
         ws
           "library executable test-suite benchmark common flag import if else elif source-repository \
           \source-repository-package package packages"
+    }
+
+dhall :: Lang
+dhall =
+  plainText
+    { langName = "Dhall"
+    , langLineComments = ["--"]
+    , langBlockComment = Just ("{-", "-}")
+    , langNestedComments = True
+    , langStrings = ['"']
+    , langMultiStrings = [MultiString "''" "''" ["'''", "''${"]]
+    , langInterpolation = True
+    , langCapitalTypes = True
+    , langApplication = True
+    , langQualifiers = True
+    , langIdentExtra = ['-']
+    , langDhall = True
+    , langKeywords =
+        ws
+          "if then else let in using missing assert as merge toMap with forall showConstructor \
+          \True False Some None Infinity NaN λ"
+    , langTypes =
+        ws
+          "Type Kind Sort Bool Natural Integer Double Text Bytes Date Time TimeZone List Optional Location"
+    , langBuiltins =
+        ws
+          "Natural/build Natural/fold Natural/isZero Natural/even Natural/odd Natural/toInteger Natural/show Natural/subtract \
+          \Integer/clamp Integer/negate Integer/show Integer/toDouble \
+          \Double/show \
+          \List/build List/fold List/head List/indexed List/last List/length List/reverse \
+          \Text/replace Text/show \
+          \Date/show Time/show TimeZone/show"
     }
 
 cLang :: Lang
@@ -271,7 +307,7 @@ lua =
     , langLineComments = ["--"]
     , langBlockComment = Just ("--[[", "]]")
     , langStrings = ['"', '\'']
-    , langMultiStrings = [MultiString "[[" "]]"]
+    , langMultiStrings = [MultiString "[[" "]]" []]
     , langCalls = True
     , langKeywords =
         ws
@@ -319,7 +355,8 @@ nix =
     , langLineComments = ["#"]
     , langBlockComment = Just ("/*", "*/")
     , langStrings = ['"']
-    , langMultiStrings = [quoted "''"]
+    , langMultiStrings = [MultiString "''" "''" ["'''", "''${", "''\\"]]
+    , langInterpolation = True
     , langIdentExtra = ['-', '\'']
     , langKeywords = ws "assert else if in inherit let or rec then with true false null import"
     }

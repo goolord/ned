@@ -37,11 +37,12 @@ data LexState
 data MultiString = MultiString
   { multiOpen :: !Text
   , multiClose :: !Text
+  , multiEscapes :: ![Text]
   }
   deriving (Eq, Show)
 
 quoted :: Text -> MultiString
-quoted d = MultiString d d
+quoted d = MultiString d d []
 
 data Lang = Lang
   { langName :: !Text
@@ -51,9 +52,11 @@ data Lang = Lang
   , langStrings :: ![Char]
   , langMultiStrings :: ![MultiString]
   , langStringGaps :: !Bool      -- ^ Haskell-style trailing-backslash string gaps.
+  , langInterpolation :: !Bool   -- ^ @${...}@ expression interpolation inside strings (Dhall, Nix).
   , langCharLiterals :: !Bool    -- ^ Single-quoted char literals (allowing bare @'@ elsewhere).
   , langKeywords :: !(Set Text)
   , langTypes :: !(Set Text)
+  , langBuiltins :: !(Set Text)  -- ^ Built-in functions (including slash-qualified Dhall builtins).
   , langCapitalTypes :: !Bool    -- ^ Highlight capitalized identifiers as types.
   , langCalls :: !Bool           -- ^ Highlight identifiers before @(@ as functions.
   , langApplication :: !Bool     -- ^ Highlight function application heads and top-level bindings (Haskell).
@@ -61,4 +64,5 @@ data Lang = Lang
   , langIdentExtra :: ![Char]    -- ^ Extra identifier characters beyond alphanumeric and @_@.
   , langDirectives :: !Bool      -- ^ Highlight @#word@ preprocessor directives.
   , langHeadings :: !Bool        -- ^ Highlight lines starting with @#@ (Markdown).
+  , langDhall :: !Bool           -- ^ Dhall syntax: imports, backtick labels, signed numbers, and @∀@.
   }

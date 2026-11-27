@@ -36,7 +36,7 @@ import Ned.Highlight
 import qualified Ned.Lsp as Lsp
 import Ned.Picker (Item (..), Source (..), fileSource, grepSource, relative)
 import Ned.Picker.Grep (grepHit)
-import Ned.Theme (vimModeColor)
+import Ned.Theme (languageTint, vimModeColor)
 import System.Directory (createDirectoryIfMissing, findExecutable, getTemporaryDirectory, removeFile, removePathForcibly)
 import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
@@ -328,6 +328,54 @@ runTests = do
   check "lua inline long string" [("=", TokPunct), ("[[ long ]]", TokString)] (kinds lua LexNormal "x = [[ long ]]")
   check "spans cover line" 31 (sum (map spanLength (fst (lexLine hs LexNormal "import Data.Text (Text) -- note"))))
   check "C directive" [("#include", TokKeyword), ("<", TokPunct), (".", TokPunct), (">", TokPunct)] (kinds (languageFor "a.c") LexNormal "#include <stdio.h>")
+
+  let dh = languageFor "config.dhall"
+      dhKinds = kinds dh LexNormal
+      dhNonPunct t = [(tok, k) | (tok, k) <- dhKinds t, k /= TokPunct]
+  check "dhall by extension" "Dhall" (langName dh)
+  check "dhall by name" (Just "Dhall") (langName <$> languageNamed "dhall")
+  check "dhall language tint" (themePurple dark) (languageTint dark "config.dhall")
+  check
+    "dhall config values"
+    [("None", TokKeyword), ("Text", TokType), ("-1.0", TokNumber), ("+42", TokNumber), ("True", TokKeyword), ("-- note", TokComment)]
+    (dhNonPunct ", uiFont = None Text, scale = -1.0, offset = +42, vimKeys = True -- note")
+  check
+    "dhall lambda, qualifiers, and slash builtins"
+    [("let", TokKeyword), ("λ", TokKeyword), ("Natural", TokType), ("Prelude.List.", TokModule), ("map", TokFunction), ("Natural", TokType), ("Text", TokType), ("Natural/show", TokFunction)]
+    (dhNonPunct "let f = λ(x : Natural) -> Prelude.List.map Natural Text Natural/show xs")
+  check "dhall unicode forall and schema completion" [("∀", TokKeyword), ("Type", TokType), ("Config", TokType), ("mkPort", TokFunction), ("8080", TokNumber)] (dhNonPunct "∀(a : Type) -> Config::{ port = mkPort 8080 }")
+  check
+    "dhall string interpolation and escapes"
+    [("\"hi ", TokString), ("${", TokPunct), ("Text/show", TokFunction), ("\"world\"", TokString), ("}", TokPunct), (" \\${lit} ", TokString), ("${", TokPunct), ("{", TokPunct), ("=", TokPunct), ("1", TokNumber), ("}.", TokPunct), ("}", TokPunct), ("!\"", TokString)]
+    (dhKinds "\"hi ${Text/show \"world\"} \\${lit} ${ { k = 1 }.k }!\"")
+  check
+    "dhall multiline string escapes and interpolation"
+    [("''a '''b''${x} ", TokString), ("${", TokPunct), ("}", TokPunct), ("''", TokString)]
+    (dhKinds "''a '''b''${x} ${name}''")
+  check "dhall multiline unclosed interpolation keeps string state" (LexString "''") (lexState dh LexNormal "''hello ${")
+  check "dhall multiline closes after unclosed interpolation" LexNormal (lexState dh (LexString "''") "name}''")
+  check
+    "dhall local imports and merge operators"
+    [("./size.dhall", TokString), ("../x.dhall", TokString), ("~/y.dhall", TokString), ("/etc/z.dhall", TokString), ("//", TokPunct), ("/\\", TokPunct)]
+    (filter (\(tok, k) -> k == TokString || tok `elem` ["//", "/\\"]) (dhKinds "{ a = ./size.dhall, b = ../x.dhall, c = ~/y.dhall, d = /etc/z.dhall } // x /\\ y"))
+  check
+    "dhall url, hash, and env imports"
+    [("https://prelude.dhall-lang.org/v23.0.0/package.dhall", TokString), ("sha256", TokKeyword), ("4aa8ff", TokNumber), ("env", TokKeyword), ("HOME", TokString), ("as", TokKeyword), ("Text", TokType)]
+    (dhNonPunct "https://prelude.dhall-lang.org/v23.0.0/package.dhall sha256:4aa8ff ? env:HOME as Text")
+  check
+    "dhall quoted env, backtick labels, bytes, scientific number"
+    [("env", TokKeyword), ("\"MY_VAR\"", TokString), ("as", TokKeyword), ("Location", TokType), ("True", TokKeyword), ("0x\"4865\"", TokString), ("1.5e-3", TokNumber)]
+    (dhNonPunct "env:\"MY_VAR\" as Location // { `if` = True, `Type` = 0x\"4865\", n = 1.5e-3 }")
+  check "dhall nested block comments" (LexBlock 2) (lexState dh LexNormal "{- a {- b")
+  check "dhall arrow and comment after ident" [("->", TokPunct), ("--note", TokComment)] (dhKinds "a->b--note")
+  check
+    "dhall spans cover all defaultConfigText lines"
+    True
+    (all (\l -> sum (map spanLength (fst (lexLine dh LexNormal l))) == T.length l) (T.lines defaultConfigText))
+  check
+    "dhall keywordSource completes types and builtins"
+    True
+    (Candidate "Natural" "type" `elem` keywordSource dh "Nat" && Candidate "Natural/fold" "builtin" `elem` keywordSource dh "Nat")
 
   -- Files --------------------------------------------------------------------
   tmp <- getTemporaryDirectory

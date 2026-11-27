@@ -92,6 +92,7 @@ keywordSource :: Lang -> Source
 keywordSource lang typed =
   [Candidate w "keyword" | w <- Set.toAscList (langKeywords lang), answers typed w]
     <> [Candidate w "type" | w <- Set.toAscList (langTypes lang), answers typed w]
+    <> [Candidate w "builtin" | w <- Set.toAscList (langBuiltins lang), answers typed w]
 
 -- | Deduplicate candidates from @source@, capped at 'poolLimit'.
 gather :: Source -> Text -> [Candidate]

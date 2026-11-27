@@ -42,7 +42,7 @@ import qualified Ned.FileTree as FT
 import Ned.Highlight (langName)
 import qualified Ned.Picker as P
 import Ned.Text (showT)
-import Ned.Theme (closeRed, menuChrome, windowEdge)
+import Ned.Theme (closeRed, menuChrome, vimModeColor, windowEdge)
 import Text.Read (readMaybe)
 
 --------------------------------------------------------------------------------
@@ -114,6 +114,7 @@ appMenus ref app = [("File", fileMenu), ("Edit", editMenu), ("View", viewMenu)]
     fileMenu = do
       item "New" (bound chordNew) (newFile ref)
       item "Open..." (Just chordOpen) (openDialog ref)
+      item "Open Directory..." (Just chordOpenDir) (openDirectoryDialog ref)
       item "Find File..." (bound chordFindFile) (openPicker ref P.fileSource)
       item "Save" (Just chordSave) (save ref False)
       item "Save As..." (Just chordSaveAs) (save ref True)
@@ -289,10 +290,11 @@ editorBar ref app = case appBar app of
 --------------------------------------------------------------------------------
 
 statusBar :: App -> NanoUI ()
-statusBar app =
+statusBar app = do
+  theme <- uiTheme
   rowWith (padXY 12 5 . tight . gap 12 . fillW . itemsCenter) $ do
     for_ (edVim ed) $ \v -> do
-      labelWith (tight . fontSemiBold) (vimLabel v)
+      labelWith (tight . fontSemiBold . fontColor (vimModeColor theme (vimMode v))) (vimLabel v)
       let pending = vimPending v
       unless (T.null pending) $ labelWith tight (if ":" `T.isPrefixOf` pending then pending else T.replace " " "SPC " pending)
     labelWith (fillW . minW 0 . singleLine . ellipsisEnd . tight . fontMuted) (appStatus app)

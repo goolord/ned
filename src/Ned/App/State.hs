@@ -12,6 +12,7 @@ module Ned.App.State
   , HeldTab (..)
   , newApp
   , openPath
+  , openDirectoryPath
 
     -- * Panes
   , treePaneId
@@ -83,8 +84,8 @@ import Ned.Highlight (languageFor, plainText)
 import Ned.Lsp (Diagnostic (..), Latest, Servers, fromUtf16, newLatest, newServers)
 import Ned.Picker (Picker)
 import Ned.Text (clamp)
-import System.Directory (doesFileExist, getCurrentDirectory, makeAbsolute)
-import System.FilePath (equalFilePath, takeFileName)
+import System.Directory (doesDirectoryExist, doesFileExist, getCurrentDirectory, makeAbsolute)
+import System.FilePath (dropTrailingPathSeparator, equalFilePath, normalise, takeFileName)
 
 --------------------------------------------------------------------------------
 -- State types
@@ -150,6 +151,7 @@ data App = App
   , appStatus :: !Text
   , appOpenMenu :: !Text
   , appOpenDlg :: !(Maybe FileDialogId)
+  , appOpenDirDlg :: !(Maybe FileDialogId)
   , appSaveDlg :: !(Maybe (FileDialogId, Int))
   , appBar :: !Bar
   , appBarFocus :: !Bool
@@ -227,6 +229,7 @@ newApp cfg = do
       , appStatus = "Ready"
       , appOpenMenu = ""
       , appOpenDlg = Nothing
+      , appOpenDirDlg = Nothing
       , appSaveDlg = Nothing
       , appBar = BarNone
       , appBarFocus = False
@@ -306,6 +309,17 @@ openPath placement line path0 app = do
     blank a = isNothing (appPath a) && B.size buf == 0 && not (B.canUndo buf)
       where
         buf = edBuffer (appEditor a)
+
+-- | Set the file tree root to @path0@ (showing the tree if hidden).
+openDirectoryPath :: FilePath -> App -> IO App
+openDirectoryPath path0 app = do
+  path <- dropTrailingPathSeparator . normalise <$> makeAbsolute path0
+  exists <- doesDirectoryExist path
+  if not exists
+    then pure app {appStatus = "Could not open directory " <> T.pack path}
+    else
+      let tree = (FT.refresh (FT.collapseAll (FT.setRoot path (appTree app)))) {FT.ftSelected = Nothing, FT.ftReveal = False}
+       in pure app {appTree = tree, appTreeShown = True, appStatus = "Opened " <> FT.rootName tree}
 
 --------------------------------------------------------------------------------
 -- Panes

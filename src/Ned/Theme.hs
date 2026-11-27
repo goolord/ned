@@ -30,10 +30,12 @@ module Ned.Theme
   , TreeColors (..)
   , treeColors
   , languageTint
+  , vimModeColor
   ) where
 
 import Data.Bits (shiftR)
 import NanoUI
+import Ned.Editor.Vim (Mode (..))
 import Ned.Highlight (TokenKind (..), langName, languageFor)
 
 rgb :: Int -> Color
@@ -152,3 +154,11 @@ languageTint theme path = case langName (languageFor path) of
   l | l `elem` ["JSON", "TOML", "YAML", "XML", "CSS", "HTML", "Dockerfile", "Makefile"] -> themeGreen theme
   "Markdown" -> themeRed theme
   _ -> themeMuted theme
+
+-- | Status bar color for each Vim mode.
+vimModeColor :: Theme -> Mode -> Color
+vimModeColor theme = \case
+  Normal -> themeAccent theme
+  Insert -> themeGreen theme
+  Visual -> themePurple theme
+  VisualLine -> themeOrange theme

@@ -35,6 +35,7 @@ pollDialogs ref app = do
           FileDialogSelected paths -> modifyApp ref forget >> for_ (listToMaybe paths) onPick
           _ -> modifyApp ref forget
   for_ (appOpenDlg app) $ \did -> pollDialog did (\a -> a {appOpenDlg = Nothing}) (openFile ref Nothing)
+  for_ (appOpenDirDlg app) $ \did -> pollDialog did (\a -> a {appOpenDirDlg = Nothing}) (openDirectory ref)
   for_ (appSaveDlg app) $ \(did, key) -> pollDialog did (\a -> a {appSaveDlg = Nothing}) (savePicked ref key)
   for_ [T.unpack (dropEventData d) | d <- toList (inputDrops inp), dropEventType d == DropFile] (openFile ref Nothing)
 
@@ -56,6 +57,7 @@ appBindings ref =
   [ (chordSave, save ref False)
   , (chordSaveAs, save ref True)
   , (chordOpen, openDialog ref)
+  , (chordOpenDir, openDirectoryDialog ref)
   , (chordNew, newFile ref)
   , (chordQuit, guarded ref PendingQuit)
   , (chordCloseTab, readApp ref >>= closeTab ref . appDocKey)

@@ -57,7 +57,7 @@ Keep `C:\msys64\ucrt64\bin` on your `PATH` when running `ned.exe`.
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New tab / open / save / save as |
+| `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+S` / `Ctrl+Shift+S` | New tab / open / open directory / save / save as |
 | `Ctrl+W`, middle click | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |

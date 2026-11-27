@@ -13,9 +13,13 @@ import qualified Data.Text.IO as TIO
 import qualified Data.Text.NanoRope.Measured as Rope
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import NanoUI (Theme (..))
+import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
+import Ned.App.Commands (PaletteCommand (..), commandPaletteCommands)
 import Ned.App.Layout (loadLayout, saveLayout)
-import Ned.App.State (App (appLayout), WindowLayout (..), newApp)
+import Ned.App.State (App (appLayout, appStatus, appTree, appTreeShown), WindowLayout (..), newApp, openDirectoryPath)
+import qualified Ned.FileTree as FT
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Complete
@@ -26,9 +30,10 @@ import Ned.File (Eol (..), FileFormat (..), Loaded (..), loadFile, saveFile)
 import Ned.Highlight
 import Ned.Picker (Item (..), Source (..), fileSource, grepSource, relative)
 import Ned.Picker.Grep (grepHit)
+import Ned.Theme (vimModeColor)
 import System.Directory (createDirectoryIfMissing, findExecutable, getTemporaryDirectory, removeFile, removePathForcibly)
 import System.Exit (exitFailure)
-import System.FilePath ((</>))
+import System.FilePath (addTrailingPathSeparator, (</>))
 import System.Timeout (timeout)
 
 main :: IO ()
@@ -251,6 +256,11 @@ main = do
   (vimPending . fst <$> feedKeys noClip 20 "Vj:" (newVim, B.fromText src)) >>= check "visual : fills range" ":'<,'>"
   checkVim ":$" src 0 ":$\r" (src, 24, Normal)
   checkVim ":2,3d" "a\nb\nc\nd\n" 0 ":2,3d\r" ("a\nd\n", 2, Normal)
+  let dark = tomorrowNightMinDarkTheme
+  check
+    "vimModeColor maps each mode to its theme color"
+    [themeAccent dark, themeGreen dark, themePurple dark, themeOrange dark]
+    (map (vimModeColor dark) [Normal, Insert, Visual, VisualLine])
 
   -- Lexing -------------------------------------------------------------------
   let hs = languageFor "Main.hs"
@@ -332,6 +342,28 @@ main = do
   invalidLayout <- loadLayout layoutFile layoutBase
   check "invalid outerGrid ignored" Nothing (layoutOuterGrid (appLayout invalidLayout))
   removePathForcibly layoutDir
+
+  -- Open directory -----------------------------------------------------------
+  let openDir = tmp </> "ned-test-open-dir"
+      openSub = openDir </> "workspace"
+      openFile' = openSub </> "a.txt"
+  removePathForcibly openDir
+  createDirectoryIfMissing True openSub
+  writeFile openFile' "hi\n"
+  dirBase <- newApp defaultConfig {cfgShowFileTree = False}
+  dirRef <- newIORef dirBase
+  check "command palette includes Open Directory..." True (any ((== "Open Directory...") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
+  let beforeVer = FT.ftVersion (appTree dirBase)
+  openedDir <- openDirectoryPath (addTrailingPathSeparator openSub) dirBase {appTree = (appTree dirBase) {FT.ftSelected = Just "old"}}
+  check "openDirectoryPath sets normalized root" openSub (FT.ftRoot (appTree openedDir))
+  check "openDirectoryPath shows hidden tree" True (appTreeShown openedDir)
+  check "openDirectoryPath clears selection" Nothing (FT.ftSelected (appTree openedDir))
+  check "openDirectoryPath bumps tree version" True (FT.ftVersion (appTree openedDir) > beforeVer)
+  check "openDirectoryPath status" "Opened workspace" (appStatus openedDir)
+  notDir <- openDirectoryPath openFile' openedDir
+  check "openDirectoryPath ignores regular file" openSub (FT.ftRoot (appTree notDir))
+  check "openDirectoryPath error status" True ("Could not open directory" `T.isPrefixOf` appStatus notDir)
+  removePathForcibly openDir
 
   -- Picker sources -----------------------------------------------------------
   let root = tmp </> "ned-test-picker"

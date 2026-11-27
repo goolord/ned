@@ -15,7 +15,9 @@ module Ned.App.Commands
   , newFileIn
   , landHeldTabUi
   , openDialog
+  , openDirectoryDialog
   , openFile
+  , openDirectory
   , openHere
   , closeTab
   , showTab
@@ -30,6 +32,7 @@ module Ned.App.Commands
     -- * Shortcuts
   , chordNew
   , chordOpen
+  , chordOpenDir
   , chordFindFile
   , chordSave
   , chordSaveAs
@@ -120,7 +123,7 @@ import qualified Ned.Picker as P
 import Ned.Text (showT)
 import System.Directory (getHomeDirectory, makeAbsolute)
 import System.Exit (exitSuccess)
-import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.FilePath (addTrailingPathSeparator, takeDirectory, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 
 --------------------------------------------------------------------------------
@@ -189,8 +192,17 @@ openDialog ref = do
   dlg <- askOpenFileDialog defaultFileDialogOptions {dialogDefaultLocation = takeDirectory <$> appPath a}
   modifyApp ref (\a' -> a' {appOpenDlg = Just dlg})
 
+openDirectoryDialog :: IORef App -> NanoUI ()
+openDirectoryDialog ref = do
+  a <- readApp ref
+  dlg <- askOpenFolderDialog defaultFileDialogOptions {dialogDefaultLocation = Just (addTrailingPathSeparator (FT.ftRoot (appTree a)))}
+  modifyApp ref (\a' -> a' {appOpenDirDlg = Just dlg})
+
 openFile :: IORef App -> Maybe Int -> FilePath -> NanoUI ()
 openFile ref = openIn ref InNewTab
+
+openDirectory :: IORef App -> FilePath -> NanoUI ()
+openDirectory ref path = liftIO (readIORef ref >>= openDirectoryPath path >>= writeIORef ref)
 
 openIn :: IORef App -> Placement -> Maybe Int -> FilePath -> NanoUI ()
 openIn ref placement line path = liftIO (readIORef ref >>= openPath placement line path >>= writeIORef ref)
@@ -283,9 +295,10 @@ saveFront ref path = do
 -- Shortcuts
 --------------------------------------------------------------------------------
 
-chordNew, chordOpen, chordFindFile, chordSave, chordSaveAs, chordQuit :: K.Shortcut
+chordNew, chordOpen, chordOpenDir, chordFindFile, chordSave, chordSaveAs, chordQuit :: K.Shortcut
 chordNew = K.ctrl <> K.key 'n'
 chordOpen = K.ctrl <> K.key 'o'
+chordOpenDir = K.ctrl <> K.shift <> K.key 'o'
 chordFindFile = K.ctrl <> K.key 'p'
 chordSave = K.ctrl <> K.key 's'
 chordSaveAs = K.ctrl <> K.shift <> K.key 's'
@@ -434,6 +447,7 @@ commandPaletteCommands ref app =
   concat
     [ [ cmd "New File" "Ctrl+N" (newFile ref)
       , cmd "Open File..." "Ctrl+O" (openDialog ref)
+      , cmd "Open Directory..." "Ctrl+Shift+O" (openDirectoryDialog ref)
       , cmd "Find File..." "Ctrl+P" (openPicker ref P.fileSource)
       , cmd "Save" "Ctrl+S" (save ref False)
       , cmd "Save As..." "Ctrl+Shift+S" (save ref True)

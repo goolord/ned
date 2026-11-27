@@ -9,7 +9,6 @@ import System.Environment (getArgs, getProgName)
 import System.Exit (exitFailure)
 import System.IO (hPutStr, stderr)
 
--- | What a run of the program is for. A later flag overrides an earlier one.
 data Mode
   = Edit
   | Selftest FilePath
@@ -26,13 +25,12 @@ options =
 usage :: IO String
 usage = do
   name <- getProgName
-  let header =
-        unlines
-          [ "Usage: " <> name <> " [FILE...]"
-          , "       " <> name <> " --selftest DIR [FILE]"
-          , "       " <> name <> " --default-config"
-          ]
-  pure (usageInfo header options)
+  pure . flip usageInfo options $
+    unlines
+      [ "Usage: " <> name <> " [FILE...]"
+      , "       " <> name <> " --selftest DIR [FILE]"
+      , "       " <> name <> " --default-config"
+      ]
 
 failWith :: [String] -> IO a
 failWith errs = do
@@ -45,7 +43,7 @@ main = do
   (flags, paths, errs) <- getOpt Permute options <$> getArgs
   if not (null errs)
     then failWith errs
-    else case (foldl (flip id) Edit flags, paths) of
+    else case (foldl' (flip id) Edit flags, paths) of
       (Help, _) -> usage >>= putStr
       (Edit, _) -> runNed paths
       (Selftest dir, []) -> selftest dir Nothing

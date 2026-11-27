@@ -1,16 +1,5 @@
--- | Vim's modes over the editor: normal and visual mode, the operators and
--- motions their commands are made of, and the command line with its ranges
--- and @:s@.
---
--- It is a layer over "Ned.Editor.Keys" rather than beside it. Insert mode is
--- the editor as it is without vim, and every other mode turns keys into what
--- the buffer knows how to do already: moves, selections, edits. What is the
--- application's -- find a file, save, close -- goes back as a 'Request' for
--- it to answer, since the editor knows of no files.
---
--- Past 'vimKeys' this is pure. The keys arrive as the characters a terminal
--- would send (Escape as @\\ESC@, Ctrl+R as @\\DC2@) and the clipboard is
--- handed in, so the tests run it with no window.
+-- | Modal Vim key handling (Normal, Insert, Visual, VisualLine) and Ex command line.
+-- Everything below 'vimKeys' is pure over 'Clip' for headless testing.
 module Ned.Editor.Vim
   ( Vim (..)
   , Mode (..)
@@ -28,15 +17,16 @@ module Ned.Editor.Vim
 
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, void)
+import Data.Bifunctor (first)
 import Data.Char (isAlpha, isDigit, isSpace, isUpper, toLower, toUpper)
 import Data.Foldable (toList)
 import Data.List (isPrefixOf)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.NanoRope.Measured as Rope
 import NanoUI (Input (..), Key (..), Modifiers (..), NanoUI, getClipboard, setClipboard)
-import NanoUI.Input (foldInputKeys, inputKeysElem)
+import NanoUI.Input (inputKeysElem)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Editor.Keys (applyKeys)
@@ -46,7 +36,7 @@ import Text.Regex.TDFA (CompOption (..), ExecOption (..), Regex, defaultCompOpt,
 import Text.Regex.TDFA.Text (compile)
 
 --------------------------------------------------------------------------------
--- The state
+-- State
 --------------------------------------------------------------------------------
 
 data Mode = Normal | Insert | Visual | VisualLine
@@ -55,67 +45,37 @@ data Mode = Normal | Insert | Visual | VisualLine
 data Vim = Vim
   { vimMode :: !Mode
   , vimAnchor :: !Int
-  -- ^ In a visual mode, the end of the selection that stays where it is.
-  , vimCursor :: !Int
-  -- ^ In a visual mode, the character the caret is on. The buffer's own
-  -- caret is past it, or at a line's start, since what the buffer selects
-  -- runs up to its caret and not through it.
+  , vimCursor :: !Int -- ^ Inclusive character offset in Visual/VisualLine modes.
   , vimPending :: !Text
-  -- ^ The keys of a command not finished yet, or the command line after its
-  -- @:@.
   , vimLastFind :: !(Maybe (Char, Char))
-  -- ^ The last of @f@, @F@, @t@ and @T@ and what it looked for, which @;@ and
-  -- @,@ look for again.
   , vimRequests :: ![Request]
-  -- ^ What the application has been asked to do, oldest first.
-  , vimHeld :: !Int
-  -- ^ The frames in a row that j or k has come round again in while held,
-  -- which is how much faster it goes.
-  , vimMarks :: !(Maybe (Int, Int))
-  -- ^ The ends of the last visual selection, which @'<@ and @'>@ name on the
-  -- command line.
+  , vimHeld :: !Int   -- ^ Consecutive key-repeat frames for accelerated j/k scrolling.
+  , vimMarks :: !(Maybe (Int, Int)) -- ^ Last visual selection endpoints for @'<@ / @'>@.
   }
 
--- | What the keys ask of the application.
+-- | Application-level actions requested by Vim commands.
 data Request
   = FindFile
   | Grep
   | ToggleTree
   | FindBar
-  | -- | The next match of what the find bar holds, or the previous one.
-    FindAgain !Bool
-  | -- | Find a text, as a whole word with the first flag, and the next match
-    -- of it with the second or the previous one without.
-    Search !Text !Bool !Bool
+  | FindAgain !Bool
+  | Search !Text !Bool !Bool -- ^ needle, wholeWord, forward
   | Save
-  | -- | Close the tab, or quit with the last one; with the flag, whatever
-    -- would be lost.
-    Quit !Bool
+  | Quit !Bool
   | QuitAll !Bool
   | NextTab !Bool
-  | -- | Open a file in the tab in front, in place of what it holds; with the
-    -- flag, whatever would be lost.
-    Edit !FilePath !Bool
-  | -- | Read the file in front from disk again, throwing its changes away.
-    Revert
-  | -- | An untitled file in the tab in front; with the flag, whatever would
-    -- be lost.
-    NewFile !Bool
-  | -- | A new tab, on a file or untitled.
-    NewTab !(Maybe FilePath)
-  | -- | Stop marking what the find bar found.
-    ClearFind
-  | -- | Ask the language server where what is under the caret is defined.
-    Definition
-  | -- | Ask the language server what is under the caret.
-    Hover
-  | -- | The next thing the language server found wrong, or the one before.
-    NextDiagnostic !Bool
+  | Edit !FilePath !Bool
+  | Revert
+  | NewFile !Bool
+  | NewTab !(Maybe FilePath)
+  | ClearFind
+  | Definition
+  | Hover
+  | NextDiagnostic !Bool
   | Message !Text
   deriving (Eq, Show)
 
--- | Reading and writing the clipboard, which is the register every yank
--- and put goes through.
 data Clip m = Clip
   { clipGet :: m (Maybe Text)
   , clipSet :: Text -> m ()
@@ -124,7 +84,9 @@ data Clip m = Clip
 newVim :: Vim
 newVim = Vim Normal 0 0 T.empty Nothing [] 0 Nothing
 
--- | What the status bar calls the mode.
+isVisual :: Vim -> Bool
+isVisual v = vimMode v == Visual || vimMode v == VisualLine
+
 vimLabel :: Vim -> Text
 vimLabel v = case vimMode v of
   Normal -> "NORMAL"
@@ -132,14 +94,12 @@ vimLabel v = case vimMode v of
   Visual -> "VISUAL"
   VisualLine -> "V-LINE"
 
--- | The character the block caret is on, in the modes that draw one.
 vimBlock :: Vim -> Buffer -> Maybe Int
 vimBlock v b = case vimMode v of
   Insert -> Nothing
   Normal -> Just (B.bufCursor b)
   _ -> Just (min (B.size b) (vimCursor v))
 
--- | The leader's bindings, after the space that starts them.
 leaderKeys :: [(String, Request)]
 leaderKeys =
   [ ("ff", FindFile)
@@ -147,9 +107,6 @@ leaderKeys =
   , ("d", ToggleTree)
   ]
 
--- | The keys in normal mode that ask the application for something and touch
--- no text: the leader's, and the rest of what vim would leave to it. What
--- they ask for is a list, since one of them, @ZZ@, asks for two things.
 appKeys :: [(String, [Request])]
 appKeys =
   [ ("n", [FindAgain True])
@@ -167,10 +124,7 @@ appKeys =
   ]
     ++ [(" " ++ ks, [r]) | (ks, r) <- leaderKeys]
 
--- | Where keys that ask the application and touch no text have got to: what
--- they ask for, the start of keys that another key finishes, or neither. The
--- file tree reads this too, since these keys mean as much with the keyboard
--- there as in the text.
+-- | Incremental matcher for buffer-independent app bindings (shared with the file tree).
 appStep :: String -> P [Request]
 appStep s
   | Just rs <- lookup s appKeys = Got rs
@@ -178,34 +132,26 @@ appStep s
   | otherwise = Bad
 
 --------------------------------------------------------------------------------
--- The keys
+-- Key dispatch
 --------------------------------------------------------------------------------
 
--- | Run the frame's keys through vim. Insert mode is the editor's own keys
--- less Escape, and Ctrl+W, which deletes the word before the caret; the
--- other modes read what was typed, and the named keys are the motions they
--- stand for.
 vimKeys :: Input -> Int -> Vim -> Buffer -> NanoUI (Vim, Buffer)
 vimKeys inp page v b = case vimMode v of
   Insert
-    | KeyEscape `elem` keys -> applyKeys inp page b >>= \b' -> feed "\ESC" b'
+    | KeyEscape `elem` keys -> applyKeys inp page b >>= feed "\ESC"
     | modCtrl mods && not (modAlt mods) && KeyChar 'w' `elem` keys -> feed "\ETB" b
     | otherwise -> (v,) <$> applyKeys inp page b
   _
     | modCtrl mods && not (modAlt mods) -> case traverse control [c | KeyChar c <- keys] of
         Just cs@(_ : _) -> feed cs b
-        -- The editor's own chords, the clipboard's and select all's.
         _ -> vimSettle True v <$> applyKeys inp page b
     | otherwise ->
         feedKeys clip page (concatMap accelerate (mapMaybe named keys ++ T.unpack (inputChars inp))) (v {vimHeld = held}, b)
   where
     mods = inputModifiers inp
-    keys = reverse (foldInputKeys (flip (:)) [] (inputKeys inp))
+    keys = toList (inputKeys inp)
     clip = Clip getClipboard (void . setClipboard)
     feed ks = feedKeys clip page ks . (v,)
-    -- Held down, j and k go further with each repeat, as accelerated-jk
-    -- has them: a line more a repeat at each of these counts of repeats.
-    -- A frame with no keys in it is between two repeats, and changes nothing.
     held
       | any repeating [KeyChar 'j', KeyChar 'k', KeyDown, KeyUp] = vimHeld v + 1
       | null keys = vimHeld v
@@ -241,18 +187,15 @@ vimKeys inp page v b = case vimMode v of
       KeyPageDown -> Just '\ACK'
       _ -> Nothing
 
--- | Run keys, one after the other; @page@ is how many lines a page is.
 feedKeys :: Monad m => Clip m -> Int -> String -> (Vim, Buffer) -> m (Vim, Buffer)
 feedKeys clip page ks st = foldM (flip (key clip page)) st ks
 
 key :: Monad m => Clip m -> Int -> Char -> (Vim, Buffer) -> m (Vim, Buffer)
 key clip page c (v, b) = marked <$> key' clip page c (v, b)
   where
-    -- Leaving a visual mode leaves its selection to @'<@ and @'>@.
     marked (v', b')
-      | visual v && not (visual v') = (v' {vimMarks = Just (vimAnchor v, vimCursor v)}, b')
+      | isVisual v && not (isVisual v') = (v' {vimMarks = Just (vimAnchor v, vimCursor v)}, b')
       | otherwise = (v', b')
-    visual x = vimMode x == Visual || vimMode x == VisualLine
 
 key' :: Monad m => Clip m -> Int -> Char -> (Vim, Buffer) -> m (Vim, Buffer)
 key' clip page c (v, b) = case vimMode v of
@@ -267,10 +210,9 @@ key' clip page c (v, b) = case vimMode v of
   _ | Just (':', typed) <- T.uncons pending -> case c of
     '\ESC' -> pure (done, b)
     '\r' -> tidy <$> ex clip typed done b
-    _ -> pure $ case c of
-      '\b' -> (v {vimPending = T.dropEnd 1 pending}, b)
-      _ | c >= ' ' -> (v {vimPending = T.snoc pending c}, b)
-      _ -> (v, b)
+    '\b' -> pure (v {vimPending = T.dropEnd 1 pending}, b)
+    _ | c >= ' ' -> pure (v {vimPending = T.snoc pending c}, b)
+    _ -> pure (v, b)
   _ | c == '\ESC' -> pure . tidy $ case vimMode v of
     _ | not (T.null pending) -> (done, b)
     Normal -> (v, b)
@@ -283,33 +225,23 @@ key' clip page c (v, b) = case vimMode v of
     pending = vimPending v
     keys = T.snoc pending c
     done = v {vimPending = T.empty}
-    -- Leaving insert mode puts the caret on the character before it.
     stepBack buf =
       let (_, col) = B.cursorPosition buf
        in B.setCursor False (if col > 0 then B.bufCursor buf - 1 else B.bufCursor buf) buf
 
--- | After a command: a visual mode's selection shown in the buffer, and
--- normal mode's caret on a character.
 tidy :: (Vim, Buffer) -> (Vim, Buffer)
 tidy (v, b) = case vimMode v of
   Insert -> (v, b)
-  -- A selection left by something else, a find's match or an undo, gives
-  -- way to its start.
   Normal -> (v, onChar (if B.hasSelection b then B.setCursor False (fst (B.selectionRange b)) b else b))
-  -- Off the empty line after a last line break, as normal mode's is.
   _ ->
     let v' = v {vimCursor = min (vimCursor v) (lineEnd b (lastLine b))}
      in (v', shown v' b)
 
--- | Bring vim into line with what was done to the buffer from outside it.
--- A selection the pointer made (@picked@) is visual mode; any other, such as
--- the match a find selects, leaves the caret at its start in normal mode, as
--- vim's search does. A caret put past the end of a line is stepped back onto
--- it.
+-- | Reconcile Vim mode after external buffer changes (mouse drags enter Visual when @picked@).
 vimSettle :: Bool -> Vim -> Buffer -> (Vim, Buffer)
 vimSettle picked v b = case vimMode v of
   Insert -> (v, b)
-  _ | visual && same (shown v b) -> (v, b)
+  _ | isVisual v && same (shown v b) -> (v, b)
   _ | B.hasSelection b && picked ->
         let v' = v {vimMode = Visual, vimAnchor = if c > a then a else a - 1, vimCursor = if c > a then c - 1 else c}
          in (v', shown v' b)
@@ -317,15 +249,12 @@ vimSettle picked v b = case vimMode v of
   where
     a = B.bufAnchor b
     c = B.bufCursor b
-    visual = vimMode v == Visual || vimMode v == VisualLine
     same b' = B.bufAnchor b' == a && B.bufCursor b' == c
 
--- | Back to normal mode from a visual one, the caret where it was.
 leaveVisual :: Vim -> Buffer -> (Vim, Buffer)
 leaveVisual v b = (v {vimMode = Normal}, B.setCursor False (vimCursor v) b)
 
--- | The buffer selecting what a visual mode has: through the character the
--- caret is on, or the whole of the lines.
+-- | Project inclusive Visual/VisualLine bounds onto the buffer's exclusive selection.
 shown :: Vim -> Buffer -> Buffer
 shown v b = case vimMode v of
   VisualLine
@@ -340,28 +269,26 @@ shown v b = case vimMode v of
     la = B.lineOf b a
     lc = B.lineOf b c
 
--- | Step a caret past the end of its line back onto the last character, and
--- off the empty line after a text's last line break, which vim has no line
--- for.
+-- | Clamp Normal-mode caret onto a real character (off line ends and trailing empty line).
 onChar :: Buffer -> Buffer
 onChar b
-  | ln > lastLine b = onChar (B.placeCaret (B.lineStart b (lastLine b)) (B.lineStart b (lastLine b)) b)
-  | len > 0 && col >= len = B.placeCaret end end b
+  | ln > lastLine b = onChar (putCaret (B.lineStart b (lastLine b)) b)
+  | len > 0 && col >= len = putCaret (B.lineStart b ln + len - 1) b
   | otherwise = b
   where
     (ln, col) = B.cursorPosition b
     len = B.lineLength b ln
-    end = B.lineStart b ln + len - 1
+
+putCaret :: Int -> Buffer -> Buffer
+putCaret p = B.placeCaret p p
 
 --------------------------------------------------------------------------------
 -- Commands
 --------------------------------------------------------------------------------
 
--- | Where a command is after its keys so far.
 data P a = More | Bad | Got a
   deriving (Functor)
 
--- | The first of two readings of the keys that has them.
 orElse :: P a -> P a -> P a
 orElse (Got a) _ = Got a
 orElse Bad q = q
@@ -370,7 +297,6 @@ orElse More _ = More
 
 type Step m = Vim -> Buffer -> m (Vim, Buffer)
 
--- | What a command's keys, its count first, ask for.
 command :: Monad m => Clip m -> Int -> Vim -> String -> P (Step m)
 command clip page v s0 = case vimMode v of
   Normal -> case s of
@@ -385,7 +311,6 @@ command clip page v s0 = case vimMode v of
     (count, s) = counted s0
     n = fromMaybe 1 count
     pureStep f = Got (\v' b -> pure (f v' b))
-    ask rs = pureStep (\v' b -> (request rs v', b))
     enter m = pureStep (\v' b -> let c = B.bufCursor b in (v' {vimMode = m, vimAnchor = c, vimCursor = c}, b))
     insertAt f = pureStep (\v' b -> (v' {vimMode = Insert}, B.setCursor False (f b) b))
 
@@ -393,7 +318,7 @@ command clip page v s0 = case vimMode v of
       "i" -> insertAt B.bufCursor
       "a" -> insertAt (\b -> min (lineEnd b (line b)) (B.bufCursor b + 1))
       "I" -> insertAt (\b -> B.firstNonBlank b (line b))
-      "A" -> insertAt (B.bufCursor . B.moveEnd False)
+      "A" -> insertAt (\b -> lineEnd b (line b))
       "o" -> pureStep (\v' b -> (v' {vimMode = Insert}, B.newline (B.moveEnd False b)))
       "O" -> pureStep $ \v' b ->
         let st = B.lineStart b (line b)
@@ -424,7 +349,6 @@ command clip page v s0 = case vimMode v of
             let sp = visualSpan v' b
              in operate clip o (if whole then uncurry Lines (spanLines b sp) else sp) (min (vimAnchor v') (vimCursor v')) v' b
       [k] | k == 'p' || k == 'P' -> Got (putOver clip)
-      -- The selection's text, as it is, from where it starts.
       [k] | k == '*' || k == '#' -> pureStep $ \v' b ->
         let (i, j) = spanRange b (visualSpan v' b)
             t = slice b i j
@@ -441,7 +365,6 @@ command clip page v s0 = case vimMode v of
       "~" -> recase (T.map swapCase)
       "u" -> recase T.toLower
       "U" -> recase T.toUpper
-      -- The command line, over the lines selected.
       ":" -> pureStep (\v' b -> let (v'', b') = leaveVisual v' b in (v'' {vimPending = ":'<,'>"}, b'))
       _ -> Bad
 
@@ -459,28 +382,19 @@ command clip page v s0 = case vimMode v of
       let (i, j) = spanRange b (visualSpan v' b)
        in (v' {vimMode = Normal}, B.setCursor False i (B.replace i j (f (slice b i j)) b))
 
-    requests = case appStep s of
-      Got rs -> ask rs
-      More -> More
-      Bad -> Bad
+    requests = (\rs v' b -> pure (request rs v', b)) <$> appStep s
 
-    -- A motion moves the caret, and in a visual mode the end of the
-    -- selection it is on.
     moving m v' b = pure $
-      let p = position v' b
-       in case mGo m count (B.placeCaret p p b) of
-            Nothing -> (v', b)
-            Just b' ->
-              let v'' = remember m v'
-               in if vimMode v' == Normal then (v'', b') else (v'' {vimCursor = B.bufCursor b'}, b')
+      case mGo m count (putCaret (position v' b) b) of
+        Nothing -> (v', b)
+        Just b' ->
+          let v'' = remember m v'
+           in if vimMode v' == Normal then (v'', b') else (v'' {vimCursor = B.bufCursor b'}, b')
 
-    -- A text object in a visual mode selects it.
     object f v' b = pure $ case f (B.setCursor False (vimCursor v') b) of
       Just (i, j) | j > i -> (v' {vimMode = Visual, vimAnchor = i, vimCursor = j - 1}, b)
       _ -> (v', b)
 
-    -- An operator, and then what it works on: its own key again for whole
-    -- lines, a text object, or a motion. A count before either multiplies.
     operator o rest = case s' of
       [] -> More
       [x] | x == o -> Got $ \v' b ->
@@ -489,15 +403,13 @@ command clip page v s0 = case vimMode v of
       _ -> (onObject <$> textObject s') `orElse` (onMotion <$> motion page v s')
       where
         (count2, s') = counted rest
-        both = case (count, count2) of
-          (Nothing, Nothing) -> Nothing
-          _ -> Just (n * fromMaybe 1 count2)
+        both = ((*) <$> count <*> count2) <|> count <|> count2
         total = fromMaybe 1 both
         onObject f v' b = case f b of
           Just (i, j) -> operate clip o (Chars i j) i v' b
           Nothing -> pure (v', b)
         onMotion m v' b =
-          -- cw changes to the end of the word, and not the spaces after it.
+          -- In Vim, cw behaves like ce when starting on a non-space character.
           let m' = if o == 'c' && s' == "w" && not (isSpace (charAt b c)) then changeWord else m
               c = B.bufCursor b
            in case mGo m' both b of
@@ -510,12 +422,9 @@ command clip page v s0 = case vimMode v of
                         Exclusive -> exclusiveSpan (s' == "w") b (min c t) (max c t)
                    in operate clip o sp (min c t) (remember m' v') b
 
--- | Ask the application for something.
 request :: [Request] -> Vim -> Vim
 request rs v = v {vimRequests = vimRequests v ++ rs}
 
--- | The word @*@ looks for: the one the caret is on, or else the next one
--- along its line.
 wordUnder :: Buffer -> Maybe Text
 wordUnder b =
   let c = B.bufCursor b
@@ -523,27 +432,21 @@ wordUnder b =
       at = c + T.length (T.takeWhile (not . isWordChar) (slice b c (min end (c + longLineLimit))))
    in if at >= end then Nothing else Just (uncurry (slice b) (B.wordRangeAt at b))
 
--- | Keep a find for ; and , to repeat.
 remember :: Motion -> Vim -> Vim
 remember m v = v {vimLastFind = mFind m <|> vimLastFind v}
 
--- | A count before a command, and the rest of it. A 0 on its own is a motion.
 counted :: String -> (Maybe Int, String)
 counted s = case span isDigit s of
   (ds@(d : _), rest) | d /= '0' -> (Just (min 99999 (fromMaybe 1 (readMaybe ds))), rest)
   _ -> (Nothing, s)
 
--- | Where the caret is: in a visual mode, the character it is on.
 position :: Vim -> Buffer -> Int
 position v b = if vimMode v == Normal then B.bufCursor b else vimCursor v
 
 --------------------------------------------------------------------------------
--- The command line
+-- Ex command line
 --------------------------------------------------------------------------------
 
--- | A command line after its @:@: a range of lines, as vim counts them from
--- one, and a command, which may be cut short as far as vim lets it be. A
--- range with no command goes to its last line.
 ex :: Monad m => Clip m -> Text -> Vim -> Buffer -> m (Vim, Buffer)
 ex clip typed v b = case range v b (T.unpack (T.strip typed)) of
   Left err -> say err
@@ -562,8 +465,7 @@ ex clip typed v b = case range v b (T.unpack (T.strip typed)) of
       | name `is` ("quit", 1) = ask [Quit bang]
       | name `is` ("qall", 2) || name `is` ("quitall", 5) = ask [QuitAll bang]
       | name `is` ("edit", 1) = case arg of
-          "" | bang -> ask [Revert]
-             | dirty -> say "No write since last change (add ! to override)"
+          "" | dirty && not bang -> say "No write since last change (add ! to override)"
              | otherwise -> ask [Revert]
           path -> ask [Edit path bang]
       | name `is` ("enew", 3) = ask [NewFile bang]
@@ -575,25 +477,16 @@ ex clip typed v b = case range v b (T.unpack (T.strip typed)) of
       | name `is` ("delete", 1) = within lns (\l1 l2 -> operate clip 'd' (Lines l1 l2) (B.bufCursor b) v b)
       | name `is` ("yank", 1) = within lns (\l1 l2 -> operate clip 'y' (Lines l1 l2) (B.bufCursor b) v b)
       | otherwise = say ("Not an editor command: " <> T.strip typed)
-    -- The lines a command works on, from zero: the current one when none
-    -- are given. Line 0 is taken as the first.
-    within lns f = case lns of
-      _ | any (\n -> n < 0 || n > lastLine b + 1) lns -> say "Invalid range"
-      [] -> f (line b) (line b)
-      _ ->
-        let (a, z) = case reverse lns of
-              [n] -> (n, n)
-              n2 : n1 : _ -> (min n1 n2, max n1 n2)
-              [] -> (0, 0)
-         in f (max 0 (a - 1)) (max 0 (z - 1))
+    within lns f
+      | any (\n -> n < 0 || n > lastLine b + 1) lns = say "Invalid range"
+      | otherwise = case reverse lns of
+          [] -> f (line b) (line b)
+          [n] -> f (max 0 (n - 1)) (max 0 (n - 1))
+          n2 : n1 : _ -> f (max 0 (min n1 n2 - 1)) (max 0 (max n1 n2 - 1))
 
--- | Whether a command's name is it, or it cut short to no fewer than a count
--- of letters.
 is :: String -> (String, Int) -> Bool
 is name (full, least) = length name >= least && name `isPrefixOf` full
 
--- | A command's name, whether a @!@ follows it, and what comes after that.
--- @:s@ takes what follows it as it is, spaces and all.
 commandName :: String -> (String, Bool, String)
 commandName s = case span isAlpha s of
   (name, '!' : rest) -> (name, True, strip rest)
@@ -606,10 +499,6 @@ commandName s = case span isAlpha s of
 dropSpaces :: String -> String
 dropSpaces = dropWhile isSpace
 
--- | The line numbers a command line starts with, and the rest of it. @%@ is
--- every line; an address is a number, @.@, @$@, @'<@ or @'>@, and each
--- may have a @+n@ or @-n@ after it, which on its own is from the current
--- line. Addresses are between commas.
 range :: Vim -> Buffer -> String -> Either Text ([Int], String)
 range v b s0 = case dropSpaces s0 of
   '%' : rest -> Right ([1, lastLine b + 1], rest)
@@ -646,13 +535,7 @@ range v b s0 = case dropSpaces s0 of
       r -> (base, r)
     number = fromMaybe maxBound . readMaybe . take 9
 
--- | :s/pattern/replacement/flags, over lines from one to another, as one
--- step of the history. The pattern is a POSIX extended regular expression,
--- as regex-tdfa reads it, which is vim's @\\v@ more than its default, with
--- @\\s@, @\\d@ and @\\w@ besides. In the replacement @&@ is the match,
--- @\\1@ to @\\9@ what its groups matched, and @\\r@ or @\\n@ a line break.
--- The flag @g@ replaces every match on a line and not only the first, and
--- @i@ ignores case.
+-- | Execute @:s/pattern/replacement/[gi]@ over lines @[l1..l2]@ as a single undo step.
 substitute :: Monad m => Int -> Int -> String -> Vim -> Buffer -> m (Vim, Buffer)
 substitute l1 l2 arg v b = pure $ case arg of
   d : rest | not (isAlpha d || isDigit d || isSpace d || d == '\\') -> case splitOn d rest of
@@ -670,16 +553,13 @@ substitute l1 l2 arg v b = pure $ case arg of
           changed = [l | (l, _, Just _) <- done]
        in case changed of
             [] -> say ("Pattern not found: " <> T.pack pat)
-            first : _ ->
+            firstL : _ ->
               let final = last changed
-                  news = [fromMaybe t t' | (l, t, t') <- done, l >= first, l <= final]
-                  new = T.intercalate "\n" news
-                  st = B.lineStart b first
+                  new = T.intercalate "\n" [fromMaybe t t' | (l, t, t') <- done, l >= firstL, l <= final]
+                  st = B.lineStart b firstL
                   b' = B.replace st (lineEnd b final) new b
-                  -- The caret goes to the last line of what was replaced.
                in (v, B.setCursor False (B.firstNonBlank b' (B.lineOf b' (st + T.length new))) b')
 
--- | A line with the pattern's matches replaced, or 'Nothing' if it has none.
 subLine :: Regex -> [Either Text Int] -> Bool -> Text -> Maybe Text
 subLine re rep global t = case (if global then id else take 1) (map toList (matchAllText re t)) of
   [] -> Nothing
@@ -687,15 +567,12 @@ subLine re rep global t = case (if global then id else take 1) (map toList (matc
   where
     go at = \case
       [] -> [T.drop at t]
-      m@((_, (o, len)) : _) : rest -> slice' at o : concatMap (piece m) rep ++ go (o + len) rest
+      m@((_, (o, len)) : _) : rest -> T.take (o - at) (T.drop at t) : map (piece m) rep ++ go (o + len) rest
       [] : rest -> go at rest
-    slice' i j = T.take (j - i) (T.drop i t)
     piece m = \case
-      Left lit -> [lit]
-      Right g -> [maybe T.empty fst (lookup g (zip [0 ..] m))]
+      Left lit -> lit
+      Right g -> maybe T.empty fst (listToMaybe (drop g m))
 
--- | What goes in place of a match: text, and the groups of the match by
--- number, the whole of it being 0.
 replacement :: String -> [Either Text Int]
 replacement = \case
   [] -> []
@@ -707,7 +584,6 @@ replacement = \case
     | otherwise -> Left (T.singleton c) : replacement rest
   c : rest -> Left (T.singleton c) : replacement rest
 
--- | Vim's and Perl's shorthand classes, which POSIX has no letters for.
 posix :: String -> String
 posix = \case
   '\\' : c : rest
@@ -722,9 +598,6 @@ posix = \case
       , ('w', "[[:alnum:]_]"), ('W', "[^[:alnum:]_]")
       ]
 
--- | The pattern, the replacement and the flags of :s, after its delimiter.
--- The delimiter escaped is itself; any other escape is left for the pattern
--- or the replacement to read.
 splitOn :: Char -> String -> (String, String, String)
 splitOn d s0 =
   let (pat, r1) = part s0
@@ -733,28 +606,23 @@ splitOn d s0 =
   where
     part = \case
       [] -> ([], [])
-      '\\' : c : rest | c == d -> first' (c :) (part rest)
-      '\\' : c : rest -> first' (\x -> '\\' : c : x) (part rest)
+      '\\' : c : rest | c == d -> first (c :) (part rest)
+      '\\' : c : rest -> first (\x -> '\\' : c : x) (part rest)
       c : rest
         | c == d -> ([], rest)
-        | otherwise -> first' (c :) (part rest)
-    first' f (x, y) = (f x, y)
+        | otherwise -> first (c :) (part rest)
 
 --------------------------------------------------------------------------------
 -- Motions
 --------------------------------------------------------------------------------
 
--- | How an operator takes what a motion passes over: up to where it lands,
--- through it, or the whole of every line it touches.
 data Kind = Exclusive | Inclusive | Linewise
   deriving (Eq)
 
 data Motion = Motion
   { mKind :: !Kind
   , mFind :: !(Maybe (Char, Char))
-  -- ^ The find it is, for @;@ to repeat.
   , mGo :: Maybe Int -> Buffer -> Maybe Buffer
-  -- ^ Move the caret, given the count, if it can go.
   }
 
 motion :: Int -> Vim -> String -> P Motion
@@ -762,7 +630,6 @@ motion page v = \case
   "h" -> left
   "\b" -> left
   "l" -> exclusive (\n b -> to b (min (lineEnd b (line b)) (B.bufCursor b + n)))
-  -- As far as the last line or the first, and nowhere from there.
   [k] | k == 'j' || k == '\SO' -> linewise (\n b -> if line b >= lastLine b then Nothing else Just (B.moveLines (min n (lastLine b - line b)) False b))
   [k] | k == 'k' || k == '\DLE' -> linewise (\n b -> if line b <= 0 then Nothing else Just (B.moveLines (negate (min n (line b))) False b))
   [k] | k == '+' || k == '\r' -> linewise (\n b -> nonBlank b (line b + n))
@@ -800,17 +667,13 @@ to b off = Just (B.setCursor False off b)
 nonBlank :: Buffer -> Int -> Maybe Buffer
 nonBlank b ln = to b (B.firstNonBlank b (clampLine b ln))
 
--- | The end of the word the caret is in, for cw: e, but from the caret
--- itself, so that it does not go on to the next word from a word's end.
 changeWord :: Motion
 changeWord = Motion Inclusive Nothing $ \cnt b ->
   Just (times (fromMaybe 1 cnt - 1) wordEnd (B.setCursor False (fromMaybe (B.bufCursor b) (endOfWord b (B.bufCursor b))) b))
 
--- | e: to the end of the next word.
 wordEnd :: Buffer -> Buffer
 wordEnd b = maybe b (\e -> B.setCursor False e b) (endOfWord b (B.bufCursor b + 1))
 
--- | The last character of the word at or after an offset, if there is one.
 endOfWord :: Buffer -> Int -> Maybe Int
 endOfWord b off =
   let t = B.textAfter b off
@@ -820,9 +683,6 @@ endOfWord b off =
         Nothing -> Nothing
         Just (x, _) -> Just (off + spaces + T.length (T.takeWhile ((== classOf x) . classOf) rest) - 1)
 
--- | The start of the next empty line after the paragraph the caret is in, or
--- of the one before it. Each line is read as where it starts and where the
--- one after it does, a rope query a line.
 paragraph :: Bool -> Buffer -> Int
 paragraph down b =
   case filter blank (dropWhile blank lns) of
@@ -832,34 +692,25 @@ paragraph down b =
     l = line b
     n = B.lineCount b
     starts = map (B.lineStart b)
-    -- A line and where it and the line after it start; the last line has no
-    -- line break, and the start of the line after it is the end of the text.
     blank (i, st, next) = if i == n - 1 then next == st else next == st + 1
     lns
       | down = let ss = starts [l + 1 .. n] in zip3 [l + 1 .. n - 1] ss (drop 1 ss)
       | otherwise = let ss = starts [l, l - 1 .. 0] in zip3 [l - 1, l - 2 .. 0] (drop 1 ss) ss
 
--- | f, F, t or T: to a character on the line, or next to it.
 findChar :: Char -> Char -> Motion
 findChar k ch = Motion (if k == 'f' || k == 't' then Inclusive else Exclusive) (Just (k, ch)) $ \cnt b ->
   let n = fromMaybe 1 cnt
       st = B.lineStart b (line b)
       col = B.bufCursor b - st
       found = [i | (i, x) <- zip [0 ..] (T.unpack (lineHead b (line b))), x == ch]
-      pick xs = case drop (n - 1) xs of
-        i : _ -> Just i
-        [] -> Nothing
+      pick = listToMaybe . drop (n - 1)
    in case k of
         'f' -> to b . (st +) =<< pick (filter (> col) found)
         't' -> to b . (\i -> st + i - 1) =<< pick (filter (> col + 1) found)
         'F' -> to b . (st +) =<< pick (reverse (filter (< col) found))
         _ -> to b . (\i -> st + i + 1) =<< pick (reverse (filter (< col - 1) found))
 
--- | What an exclusive motion's operator takes. w over a line's last word
--- stops at the end of that line, and does not take the line break it only
--- arrived after. Any other that ends at the start of a line does the same,
--- unless it started in its line's indentation, when it takes the lines it
--- passed over whole.
+-- | Vim exclusive-motion adjustment (linewise when crossing from indentation to col 0; trims trailing newline).
 exclusiveSpan :: Bool -> Buffer -> Int -> Int -> Span
 exclusiveSpan byWord b from end
   | le > ls && not byWord && atStart && from <= B.firstNonBlank b ls = Lines ls (le - 1)
@@ -874,8 +725,6 @@ exclusiveSpan byWord b from end
 -- Text objects
 --------------------------------------------------------------------------------
 
--- | iw, aw, and a bracket's or a quote's inside or all of it: where it starts
--- and ends around the caret.
 textObject :: String -> P (Buffer -> Maybe (Int, Int))
 textObject = \case
   [k] | k == 'i' || k == 'a' -> More
@@ -888,14 +737,9 @@ textObject = \case
   _ -> Bad
   where
     brackets =
-      [ (c, p)
-      | p@(open, close) <- [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')]
-      , c <- [open, close]
-      ]
+      [(c, p) | p@(open, close) <- [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')], c <- [open, close]]
         ++ [('b', ('(', ')')), ('B', ('{', '}'))]
 
--- | The word at the caret, and with aw the spaces after it, or before it
--- when there are none after.
 word :: Bool -> Buffer -> (Int, Int)
 word around b
   | not around = (i, j)
@@ -907,9 +751,6 @@ word around b
     trailing = T.length (T.takeWhile blank (B.textAfter b j))
     leading = T.length (T.takeWhileEnd blank (B.textBefore b i))
 
--- | The brackets around the caret, the one it is on among them. Inside a
--- block whose brackets end and start lines, the lines between are what is
--- inside it.
 bracket :: Bool -> Char -> Char -> Buffer -> Maybe (Int, Int)
 bracket around open close b = do
   o <- outward (0 :: Int) c (slice b (c + 1 - reach) (c + 1))
@@ -924,15 +765,12 @@ bracket around open close b = do
          in (i, max i j)
   where
     c = min (B.bufCursor b) (B.size b - 1)
-    -- Back to the bracket that opens what the caret is in, past the pairs
-    -- it is not in, from the end of the text before it.
     outward !d !p t = case T.unsnoc t of
       Nothing -> Nothing
       Just (rest, x)
         | x == open -> if d == 0 then Just p else outward (d - 1) (p - 1) rest
         | x == close && p /= c -> outward (d + 1) (p - 1) rest
         | otherwise -> outward d (p - 1) rest
-    -- On to the bracket that closes it.
     closing !d !p t = case T.uncons t of
       Nothing -> Nothing
       Just (x, rest)
@@ -940,7 +778,6 @@ bracket around open close b = do
         | x == open -> closing (d + 1) (p + 1) rest
         | otherwise -> closing d (p + 1) rest
 
--- | The quotes around the caret on its line, or the next pair after it.
 quoted :: Bool -> Char -> Buffer -> Maybe (Int, Int)
 quoted around q b =
   case [(p, p') | (p, p') <- pairs quotes, p' >= col] of
@@ -958,10 +795,8 @@ quoted around q b =
 -- Operators
 --------------------------------------------------------------------------------
 
--- | What an operator works on: from one offset up to another, or whole lines.
 data Span = Chars !Int !Int | Lines !Int !Int
 
--- | What a visual mode has selected.
 visualSpan :: Vim -> Buffer -> Span
 visualSpan v b = case vimMode v of
   VisualLine -> Lines (clampLine b (B.lineOf b (min a c))) (clampLine b (B.lineOf b (max a c)))
@@ -980,8 +815,6 @@ spanLines b = \case
   Chars i j -> (B.lineOf b i, B.lineOf b (max i (j - 1)))
   Lines l1 l2 -> (l1, l2)
 
--- | Run an operator over a span: d, c and y yank what it covers, and > and <
--- shift its lines. A yank leaves the caret at @land@ when it is of lines.
 operate :: Monad m => Clip m -> Char -> Span -> Int -> Vim -> Buffer -> m (Vim, Buffer)
 operate clip o sp land v b = case o of
   'y' -> do
@@ -992,7 +825,6 @@ operate clip o sp land v b = case o of
     pure . (normal,) $ case sp of
       Chars i j -> B.replace i j T.empty b
       Lines l1 l2 ->
-        -- The last lines take the line break before them with them.
         let (i, j)
               | l2 >= B.lineCount b - 1 && l1 > 0 = (B.lineStart b l1 - 1, B.size b)
               | otherwise = (B.lineStart b l1, B.lineStart b (l2 + 1))
@@ -1002,7 +834,6 @@ operate clip o sp land v b = case o of
     clipSet clip yanked
     pure . (v {vimMode = Insert},) $ case sp of
       Chars i j -> B.replace i j T.empty b
-      -- Changing lines keeps the first one's indentation.
       Lines l1 l2 -> B.replace (B.lineStart b l1) (lineEnd b l2) (indentOf (lineHead b l1)) b
   _ ->
     let (l1, l2) = spanLines b sp
@@ -1021,47 +852,47 @@ operate clip o sp land v b = case o of
         let t = slice b (B.lineStart b l1) (B.lineStart b (l2 + 1))
          in if "\n" `T.isSuffixOf` t then t else t <> "\n"
 
--- | p and P: put the clipboard after the caret or before it, a count of
--- times. What ends in a line break is whole lines, and goes on the lines
--- below or above.
-paste :: Monad m => Clip m -> Bool -> Int -> Step m
-paste clip after n v b = do
+readClip :: Monad m => Clip m -> m (Maybe Text)
+readClip clip = do
   got <- clipGet clip
-  pure . (v,) $ case T.filter (/= '\r') <$> got of
-    Just t | not (T.null t) -> if "\n" `T.isSuffixOf` t then putLines (T.replicate n t) else putChars (T.replicate n t)
-    _ -> b
+  pure $ case T.filter (/= '\r') <$> got of
+    Just t | not (T.null t) -> Just t
+    _ -> Nothing
+
+paste :: Monad m => Clip m -> Bool -> Int -> Step m
+paste clip after n v b =
+  readClip clip >>= \case
+    Nothing -> pure (v, b)
+    Just t -> pure (v, if "\n" `T.isSuffixOf` t then putLines (T.replicate n t) else putChars (T.replicate n t))
   where
     c = B.bufCursor b
     l = line b
     putLines body =
-      let (at, text, first)
+      let (at, text, firstL)
             | not after = (B.lineStart b l, body, l)
             | l + 1 < B.lineCount b = (B.lineStart b (l + 1), body, l + 1)
             | otherwise = (B.size b, "\n" <> T.dropEnd 1 body, l + 1)
           b' = B.replace at at text b
-       in B.setCursor False (B.firstNonBlank b' first) b'
+       in B.setCursor False (B.firstNonBlank b' firstL) b'
     putChars body =
       let at = if after && c < lineEnd b l then c + 1 else c
        in B.setCursor False (at + T.length body - 1) (B.replace at at body b)
 
--- | p in a visual mode: the clipboard in place of the selection.
 putOver :: Monad m => Clip m -> Step m
 putOver clip v b = do
-  got <- clipGet clip
   let sp = visualSpan v b
       (i, j) = spanRange b sp
       normal = v {vimMode = Normal}
-  pure $ case T.filter (/= '\r') <$> got of
-    Just t | not (T.null t) ->
+  readClip clip >>= \case
+    Nothing -> pure (normal, B.setCursor False (vimCursor v) b)
+    Just t ->
       let t' = case sp of
             Lines _ _
               | "\n" `T.isSuffixOf` slice b i j -> if "\n" `T.isSuffixOf` t then t else t <> "\n"
               | otherwise -> T.dropWhileEnd (== '\n') t
             Chars _ _ -> t
-       in (normal, B.setCursor False i (B.replace i j t' b))
-    _ -> (normal, B.setCursor False (vimCursor v) b)
+       in pure (normal, B.setCursor False i (B.replace i j t' b))
 
--- | J: the next line onto the end of this one, its indentation for a space.
 joinLine :: Buffer -> Buffer
 joinLine b
   | l + 1 >= B.lineCount b = b
@@ -1076,7 +907,6 @@ joinLine b
       | T.null rest || B.lineLength b l == 0 || ")" `T.isPrefixOf` rest || charAt b (e - 1) == ' ' = T.empty
       | otherwise = " "
 
--- | r: the characters from the caret, a count of them, replaced with one.
 replaceChars :: Char -> Int -> Buffer -> Buffer
 replaceChars ch n b
   | c + n > lineEnd b (line b) = b
@@ -1084,8 +914,6 @@ replaceChars ch n b
   where
     c = B.bufCursor b
 
--- | ~: the case of the characters from the caret turned over, and the caret
--- past them.
 toggleCase :: Int -> Buffer -> Buffer
 toggleCase n b
   | k <= 0 = b
@@ -1098,7 +926,7 @@ swapCase :: Char -> Char
 swapCase c = if isUpper c then toLower c else toUpper c
 
 --------------------------------------------------------------------------------
--- The buffer, as vim reads it
+-- Buffer helpers
 --------------------------------------------------------------------------------
 
 line :: Buffer -> Int
@@ -1107,14 +935,13 @@ line b = B.lineOf b (B.bufCursor b)
 lineEnd :: Buffer -> Int -> Int
 lineEnd b ln = B.lineStart b ln + B.lineLength b ln
 
--- | As much of a line as is read whole.
 lineHead :: Buffer -> Int -> Text
 lineHead b ln = B.lineWindow b ln 0 longLineLimit
 
 clampLine :: Buffer -> Int -> Int
 clampLine b = clamp 0 (lastLine b)
 
--- | The last line, which is not the empty one after a last line break.
+-- | Last navigable line index, excluding the virtual empty line after a trailing newline.
 lastLine :: Buffer -> Int
 lastLine b
   | n > 0 && B.lineLength b n == 0 = n - 1
@@ -1125,7 +952,6 @@ lastLine b
 charAt :: Buffer -> Int -> Char
 charAt b i = maybe '\n' fst (T.uncons (slice b i (i + 1)))
 
--- | The text between two offsets, each held to the text.
 slice :: Buffer -> Int -> Int -> Text
 slice b i j
   | j' <= i' = T.empty
@@ -1134,11 +960,9 @@ slice b i j
     i' = max 0 i
     j' = min (B.size b) j
 
--- | How far a bracket is looked for either side of the caret.
 reach :: Int
 reach = 65536
 
--- | A function done a count of times.
 times :: Int -> (a -> a) -> a -> a
 times n f !x
   | n <= 0 = x

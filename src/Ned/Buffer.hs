@@ -1,15 +1,5 @@
--- | The text being edited: a rope, a cursor with a selection anchor, and an
--- undo history.
---
--- Every location is an offset in code points ('Chars'), which the rope turns
--- into lines and columns in logarithmic time, so nothing here reads more of
--- the document than the line or the window of text it works on. A rope is
--- persistent and an edit shares all but a path with the rope before it, so
--- the undo history keeps whole ropes and costs a few hundred bytes an entry.
---
--- How wide a character is and what class it belongs to are "Ned.Text"'s to
--- say; this module turns those answers into the lines, columns and cells of
--- a document.
+-- | Rope-backed text buffer with cursor, selection, undo history, and search.
+-- All offsets are in Unicode code points ('Chars').
 module Ned.Buffer
   ( -- * Buffers
     Buffer
@@ -112,25 +102,17 @@ import Ned.Text (Width, cellOfCol, cellsAt, clamp, classOf, foldCase, indentOf, 
 data Buffer = Buffer
   { bufRope :: !(Rope Width)
   , bufCursor :: !Int
-  -- ^ Offset of the caret, in code points.
   , bufAnchor :: !Int
-  -- ^ The other end of the selection; the caret when nothing is selected.
-  , bufPrefCol :: !Int
-  -- ^ The visual column vertical movement aims for, or -1 when the caret's
-  -- own column is it.
+  , bufPrefCol :: !Int -- ^ Target visual column for vertical motion, or -1.
   , bufVersion :: !Int
-  -- ^ Names the text: two buffers of one history with the same version hold
-  -- the same text. Undo brings a version back along with its text.
   , bufNextVersion :: !Int
   , bufSavedVersion :: !Int
   , bufUndo :: ![Snapshot]
   , bufUndoDepth :: !Int
   , bufRedo :: ![Snapshot]
   , bufLastEdit :: !EditKind
-  , bufLastEnd :: !Int
-  -- ^ Where the last edit left off, for telling whether the next continues it.
+  , bufLastEnd :: !Int -- ^ End offset of the previous edit for undo coalescing.
   , bufTabs :: !Bool
-  -- ^ Whether the Tab key inserts a tab and not spaces.
   }
 
 data Snapshot = Snapshot
@@ -140,13 +122,10 @@ data Snapshot = Snapshot
   , snapVersion :: !Int
   }
 
--- | Edits of one kind that continue each other undo together.
 data EditKind = EditOther | EditType | EditSpace | EditBackspace | EditDelete | EditComplete
   deriving (Eq)
 
--- | Whether an edit of a kind goes on with the run before it. Typing goes on
--- through the spaces before a word and stops at the spaces after it, so a
--- step of the history is a word and the spaces leading up to it.
+-- | Coalesce consecutive edits of the same kind; typing after spaces stays in one undo step.
 continuesRun :: EditKind -> EditKind -> Bool
 continuesRun _ EditOther = False
 continuesRun before EditType = before == EditType || before == EditSpace
@@ -155,8 +134,7 @@ continuesRun before kind = before == kind
 empty :: Buffer
 empty = fromText T.empty
 
--- | A buffer over a text, which should have its line endings as @\\n@. It
--- indents with tabs when the text does.
+-- | Create a buffer from LF-normalized text, inferring tab indentation from leading lines.
 fromText :: Text -> Buffer
 fromText t =
   Buffer
@@ -197,18 +175,16 @@ size = Rope.length Chars . bufRope
 lineCount :: Buffer -> Int
 lineCount = Rope.lineCount . bufRope
 
--- | The line holding an offset.
 lineOf :: Buffer -> Int -> Int
 lineOf b off = Rope.convert Chars Lines off (bufRope b)
 
--- | The offset a line starts at; the end of the text for a line past the last.
 lineStart :: Buffer -> Int -> Int
 lineStart b ln
   | ln <= 0 = 0
   | ln >= lineCount b = size b
   | otherwise = Rope.convert Lines Chars ln (bufRope b)
 
--- | Length of a line without its newline.
+-- | Length of line @ln@ excluding its trailing newline.
 lineLength :: Buffer -> Int -> Int
 lineLength b ln
   | ln < 0 || ln >= n = 0
@@ -220,16 +196,13 @@ lineLength b ln
 isLongLine :: Buffer -> Int -> Bool
 isLongLine b ln = lineLength b ln > longLineLimit
 
--- | The widest line in the buffer, in cells, which the rope keeps up to date
--- as it is edited.
 widestLine :: Buffer -> Int
 widestLine = widest . Rope.measure . bufRope
 
--- | A whole line, without its newline.
 lineText :: Buffer -> Int -> Text
 lineText b ln = Rope.getLine ln (bufRope b)
 
--- | The characters of a line from column @c0@ up to column @c1@.
+-- | Slice columns @[c0, c1)@ of line @ln@.
 lineWindow :: Buffer -> Int -> Int -> Int -> Text
 lineWindow b ln c0 c1 =
   let s = lineStart b ln
@@ -238,23 +211,20 @@ lineWindow b ln c0 c1 =
       to = clamp from len c1
    in if to <= from then T.empty else Rope.sliceText Chars (s + from) (s + to) (bufRope b)
 
--- | Where a line's text starts, past its indentation.
 firstNonBlank :: Buffer -> Int -> Int
 firstNonBlank b ln = lineStart b ln + T.length (indentOf (lineWindow b ln 0 longLineLimit))
 
--- | Line and column of the caret, both from zero, the column in code points.
+-- | Zero-based @(line, col)@ of the cursor in code points.
 cursorPosition :: Buffer -> (Int, Int)
 cursorPosition b =
   let Position ln col = Rope.offsetToPosition Chars Chars (bufCursor b) (bufRope b)
    in (ln, col)
 
--- | The cell a column of a line sits at.
 colToVisual :: Buffer -> Int -> Int -> Int
 colToVisual b ln col
   | isLongLine b ln = col
   | otherwise = cellOfCol (lineWindow b ln 0 col) col
 
--- | The column of a line nearest a cell.
 visualToCol :: Buffer -> Int -> Int -> Int
 visualToCol b ln vis
   | isLongLine b ln = clamp 0 (lineLength b ln) vis
@@ -266,7 +236,6 @@ visualToCol b ln vis
         let w = cellsAt v c
          in if vis * 2 < v * 2 + w then col else go (col + 1) (v + w) rest
 
--- | The offset of a line and a cell, both clamped to the text.
 offsetAt :: Buffer -> Int -> Int -> Int
 offsetAt b ln vis =
   let ln' = clamp 0 (lineCount b - 1) ln
@@ -290,24 +259,19 @@ selectedText b =
 selectAll :: Buffer -> Buffer
 selectAll b = moved b {bufAnchor = 0, bufCursor = size b}
 
--- | Put the caret at an offset, keeping the anchor when extending.
 setCursor :: Bool -> Int -> Buffer -> Buffer
 setCursor extend off b =
   let off' = clamp 0 (size b) off
    in moved b {bufCursor = off', bufAnchor = if extend then bufAnchor b else off'}
 
--- | Put the anchor and the caret at offsets, keeping the column vertical
--- movement aims for: for a caret stepped aside on its way somewhere, as a
--- block caret is stepped back off the end of a short line it moved down to.
+-- | Set anchor and cursor while preserving 'bufPrefCol' (used by Vim caret adjustments).
 placeCaret :: Int -> Int -> Buffer -> Buffer
 placeCaret anchor cursor b =
   b {bufAnchor = clamp 0 (size b) anchor, bufCursor = clamp 0 (size b) cursor, bufLastEdit = EditOther}
 
--- | A movement ends the run of edits that undo together.
 moved :: Buffer -> Buffer
 moved b = b {bufPrefCol = -1, bufLastEdit = EditOther}
 
--- | How far a scan for a word boundary reads.
 scanWindow :: Int
 scanWindow = 1024
 
@@ -315,33 +279,27 @@ textBefore, textAfter :: Buffer -> Int -> Text
 textBefore b off = Rope.sliceText Chars (max 0 (off - scanWindow)) off (bufRope b)
 textAfter b off = Rope.sliceText Chars off (min (size b) (off + scanWindow)) (bufRope b)
 
--- | The word, the run of spaces or the run of punctuation at an offset, as
--- the offsets it starts and ends at; nothing at all on an empty line.
+-- | Character-class run containing @off0@ on its line, or @(off, off)@ on an empty line.
 wordRangeAt :: Int -> Buffer -> (Int, Int)
 wordRangeAt off0 b =
-  let off = clamp 0 (size b) off0
-      after = textAfter b off
-      before = textBefore b off
-      cls = case T.uncons after of
-        Just (c, _) | c /= '\n' -> Just (classOf c)
-        _ -> case T.unsnoc before of
-          Just (_, c) | c /= '\n' -> Just (classOf c)
-          _ -> Nothing
-   in case cls of
-        Nothing -> (off, off)
-        Just k ->
-          let same c = c /= '\n' && classOf c == k
-           in (off - T.length (T.takeWhileEnd same before), off + T.length (T.takeWhile same after))
+  case nonNl (fst <$> T.uncons after) <|> nonNl (snd <$> T.unsnoc before) of
+    Nothing -> (off, off)
+    Just k ->
+      let same c = c /= '\n' && classOf c == k
+       in (off - T.length (T.takeWhileEnd same before), off + T.length (T.takeWhile same after))
+  where
+    off = clamp 0 (size b) off0
+    after = textAfter b off
+    before = textBefore b off
+    nonNl (Just c) | c /= '\n' = Just (classOf c)
+    nonNl _ = Nothing
 
--- | Select the word at an offset.
 selectWordAt :: Int -> Buffer -> Buffer
 selectWordAt off b =
   let (i, j) = wordRangeAt off b
    in moved b {bufAnchor = i, bufCursor = j}
 
--- | Select from a word out to the word at an offset, whole words at both
--- ends: what dragging on from a double click does. The caret is on the side
--- of the offset.
+-- | Extend a word-granularity drag from initial word @(i0, j0)@ to @off@.
 selectWordsFrom :: (Int, Int) -> Int -> Buffer -> Buffer
 selectWordsFrom (i0, j0) off b =
   let (i, j) = wordRangeAt off b
@@ -349,15 +307,11 @@ selectWordsFrom (i0, j0) off b =
         then moved b {bufAnchor = j0, bufCursor = min i i0}
         else moved b {bufAnchor = i0, bufCursor = max j j0}
 
--- | Select a line and its newline.
 selectLineAt :: Int -> Buffer -> Buffer
 selectLineAt off b =
   let ln = lineOf b off
    in moved b {bufAnchor = lineStart b ln, bufCursor = lineStart b (ln + 1)}
 
--- | Select whole lines from one line to another, the caret on the side of
--- the second: after it when it is at or below the first, and before it when
--- it is above.
 selectLines :: Int -> Int -> Buffer -> Buffer
 selectLines from to b
   | to >= from = moved b {bufAnchor = lineStart b from, bufCursor = lineStart b (to + 1)}
@@ -379,7 +333,6 @@ moveUp, moveDown :: Bool -> Buffer -> Buffer
 moveUp = moveLines (-1)
 moveDown = moveLines 1
 
--- | Move the caret by lines, holding on to the cell it started from.
 moveLines :: Int -> Bool -> Buffer -> Buffer
 moveLines n extend b =
   let (ln, col) = cursorPosition b
@@ -391,8 +344,7 @@ moveLines n extend b =
         | otherwise = offsetAt b target vis
    in (setCursor extend off b) {bufPrefCol = vis}
 
--- | To the first character of the line that is not a space, or to the start
--- of the line from there.
+-- | Toggle between the line's first non-blank character and column 0.
 moveHome :: Bool -> Buffer -> Buffer
 moveHome extend b =
   let (ln, col) = cursorPosition b
@@ -412,15 +364,13 @@ wordLeftOf b off =
       rest = T.dropEnd (T.length spaces) before
       run = case T.unsnoc rest of
         Nothing -> T.empty
-        Just (_, c) -> T.takeWhileEnd (\x -> classOf x == classOf c) rest
+        Just (_, c) -> T.takeWhileEnd ((== classOf c) . classOf) rest
    in off - T.length spaces - T.length run
 wordRightOf b off =
   let after = textAfter b off
       run = case T.uncons after of
-        Nothing -> T.empty
-        Just (c, _)
-          | isSpace c -> T.empty
-          | otherwise -> T.takeWhile (\x -> classOf x == classOf c) after
+        Just (c, _) | not (isSpace c) -> T.takeWhile ((== classOf c) . classOf) after
+        _ -> T.empty
       spaces = T.takeWhile isSpace (T.drop (T.length run) after)
    in off + T.length run + T.length spaces
 
@@ -432,7 +382,7 @@ moveDocStart, moveDocEnd :: Bool -> Buffer -> Buffer
 moveDocStart extend = setCursor extend 0
 moveDocEnd extend b = setCursor extend (size b) b
 
--- | To the start of a line, counted from one.
+-- | Move to the start of 1-based line @n@.
 gotoLine :: Int -> Buffer -> Buffer
 gotoLine n b = setCursor False (lineStart b (clamp 0 (lineCount b - 1) (n - 1))) b
 
@@ -443,8 +393,6 @@ gotoLine n b = setCursor False (lineStart b (clamp 0 (lineCount b - 1) (n - 1)))
 undoLimit :: Int
 undoLimit = 2000
 
--- | Replace the text from @i@ up to @j@ and leave the caret after it. Every
--- change to the text comes through here.
 edit :: EditKind -> Int -> Int -> Text -> Buffer -> Buffer
 edit kind i j t b
   | i >= j && T.null t = b
@@ -456,9 +404,6 @@ edit kind i j t b
         && not (hasSelection b)
         && bufLastEnd b == (if kind == EditBackspace || kind == EditComplete then j else i)
 
--- | Put a new text in place, with its anchor and caret, as a step of the
--- history: the text before it goes on the undo stack, unless this edit
--- continues the run before it and undoes with that.
 commit :: Bool -> EditKind -> Rope Width -> Int -> Int -> Buffer -> Buffer
 commit continues kind rope anchor cursor b =
   b
@@ -480,8 +425,7 @@ commit continues kind rope anchor cursor b =
       | bufUndoDepth b >= 2 * undoLimit = (current b : take undoLimit (bufUndo b), undoLimit + 1)
       | otherwise = (current b : bufUndo b, bufUndoDepth b + 1)
 
--- | Type or paste a text over the selection. Line endings become @\\n@. No
--- text is nothing done: the selection stays, and is not deleted.
+-- | Insert text (stripping @\\r@) over the current selection; empty input is a no-op.
 insertText :: Text -> Buffer -> Buffer
 insertText t0 b
   | T.null t = b
@@ -494,7 +438,7 @@ insertText t0 b
       | t == " " = EditSpace
       | otherwise = EditType
 
--- | Break the line, carrying its indentation over.
+-- | Insert a newline preserving the current line's leading indentation.
 newline :: Buffer -> Buffer
 newline b =
   let (i, j) = selectionRange b
@@ -508,20 +452,14 @@ deleteSelection b =
   let (i, j) = selectionRange b
    in edit EditOther i j T.empty b
 
--- | Replace the text from one offset up to another, whatever is selected,
--- and leave the caret after it: one step of the history.
 replace :: Int -> Int -> Text -> Buffer -> Buffer
 replace = edit EditOther
 
--- | Put a completion in place of the word from one offset up to the caret.
--- Stepping through the words a menu offers puts one after another in the
--- same place, and those undo together: undo takes the word back to what was
--- typed of it, however many were tried on the way.
+-- | Replace @[i, j)@ with a completion candidate; consecutive steps coalesce into one undo entry.
 completeWord :: Int -> Int -> Text -> Buffer -> Buffer
 completeWord = edit EditComplete
 
--- | Delete the selection, or the character before the caret. Within
--- indentation made of spaces that is back to the previous tab stop.
+-- | Delete selection, previous char, or back to the previous tab stop in leading spaces.
 backspace :: Buffer -> Buffer
 backspace b
   | hasSelection b = deleteSelection b
@@ -549,12 +487,10 @@ deleteWordForward b
   | hasSelection b = deleteSelection b
   | otherwise = edit EditOther (bufCursor b) (wordRightOf b (bufCursor b)) T.empty b
 
--- | What Tab types: a tab, or spaces to the next tab stop's width.
 indentUnit :: Buffer -> Text
 indentUnit b = if bufTabs b then "\t" else T.replicate tabWidth " "
 
--- | The lines a selection touches. A selection ending at the start of a line
--- leaves that line out.
+-- | Line range touched by the selection (excluding a trailing line if selection ends at col 0).
 selectedLines :: Buffer -> (Int, Int)
 selectedLines b =
   let (i, j) = selectionRange b
@@ -562,11 +498,9 @@ selectedLines b =
       l1 = lineOf b j
    in (l0, if l1 > l0 && j == lineStart b l1 then l1 - 1 else l1)
 
--- | Tab: indent the lines of a selection that spans lines, and otherwise
--- type up to the next tab stop.
 indentKey :: Buffer -> Buffer
 indentKey b
-  | l1 > l0 = reindent (\_ -> Just (0, 0, indentUnit b)) b
+  | l1 > l0 = reindent (const (Just (0, indentUnit b))) b
   | bufTabs b = insertText "\t" b
   | otherwise =
       let (i, j) = selectionRange b
@@ -576,18 +510,14 @@ indentKey b
   where
     (l0, l1) = selectedLines b
 
--- | Shift+Tab: take one step of indentation off the selected lines.
 unindentKey :: Buffer -> Buffer
 unindentKey = reindent $ \lead ->
   case T.uncons lead of
-    Just ('\t', _) -> Just (0, 1, T.empty)
-    Just (' ', _) -> Just (0, T.length (T.takeWhile (== ' ') (T.take tabWidth lead)), T.empty)
+    Just ('\t', _) -> Just (1, T.empty)
+    Just (' ', _) -> Just (T.length (T.takeWhile (== ' ') (T.take tabWidth lead)), T.empty)
     _ -> Nothing
 
--- | Edit the start of each selected line: given the head of a line, the
--- columns to replace and the text to put there. A selection grows to whole
--- lines, and the change is one replace of the lines, one step of the history.
-reindent :: (Text -> Maybe (Int, Int, Text)) -> Buffer -> Buffer
+reindent :: (Text -> Maybe (Int, Text)) -> Buffer -> Buffer
 reindent f b
   | grown == 0 = b
   | otherwise = commit False EditOther (Rope.replace Chars start stop new (bufRope b)) anchor' cursor' b
@@ -597,10 +527,8 @@ reindent f b
     stop = lineStart b l1 + lineLength b l1
     old = Rope.sliceText Chars start stop (bufRope b)
     new = T.intercalate "\n" (map rehead (T.splitOn "\n" old))
-    rehead l = maybe l (\(c0, c1, t) -> T.take c0 l <> t <> T.drop c1 l) (f (T.take tabWidth l))
+    rehead l = maybe l (\(dropN, ins) -> ins <> T.drop dropN l) (f (T.take tabWidth l))
     grown = T.length new - T.length old
-    -- A bare caret stays a caret, moved with its line's text; a selection
-    -- grows to the lines it touched.
     caret = max start (bufCursor b + grown)
     (anchor', cursor')
       | hasSelection b = (start, lineStart b (l1 + 1) + grown)
@@ -644,29 +572,19 @@ redo b = case bufRedo b of
 -- Search
 --------------------------------------------------------------------------------
 
--- | How much of the rope a search reads at a time, given the needle's
--- length. A window steps on by its length less the needle's, so it has to be
--- the longer of the two by a margin for the search to get anywhere.
 searchWindowFor :: Int -> Int
 searchWindowFor n = max 65536 (2 * n)
 
--- | How a search matches its needle.
 data Matching = Matching
   { matchExact :: !Bool
-  -- ^ In its case, rather than without regard to ASCII case.
   , matchWord :: !Bool
-  -- ^ Only where it stands as a whole word.
   }
   deriving (Eq, Show)
 
--- | What a search compares: the text as it is when it matches case, and
--- otherwise with its ASCII letters folded, which keeps every offset in place.
 matchCase :: Matching -> Text -> Text
 matchCase m = if matchExact m then id else foldCase
 
--- | Where a needle starts in a text, every place in order, overlapping ones
--- too. Whether a match is a whole word is judged by the text either side of
--- it, and an end of the text counts as a boundary.
+-- | All match start offsets (including overlapping) of @needle0@ in @t@.
 matchesIn :: Matching -> Text -> Text -> [Int]
 matchesIn m needle0 t
   | T.null needle = []
@@ -682,29 +600,25 @@ matchesIn m needle0 t
             fits = not (matchWord m) || wholeWord needle before (fst <$> T.uncons (T.drop n r))
          in (if fits then (i :) else id) (go (i + 1) (Just (T.head r)) (T.drop 1 r))
 
--- | The matches between two offsets. The text read is a character wider
--- either side, for 'matchesIn' to see what is around a match at an end.
+-- | Match offsets in @[from, to)@, reading 1 extra char on each side for word-boundary checks.
 matchesBetween :: Matching -> Text -> Int -> Int -> Buffer -> [Int]
 matchesBetween m needle from to b =
   let lo = max 0 (from - 1)
       within i = i >= from && i + T.length needle <= to
    in filter within (map (lo +) (matchesIn m needle (Rope.sliceText Chars lo (min (size b) (to + 1)) (bufRope b))))
 
--- | Whether the selection is a match.
 selectsMatch :: Matching -> Text -> Buffer -> Bool
 selectsMatch m needle b =
   let (i, j) = selectionRange b
    in hasSelection b && j - i == T.length needle && matchesBetween m needle i j b == [i]
 
--- | The first match at or after an offset, going around the end of the text.
+-- | First match at or after @from@, wrapping around to the start.
 findFrom :: Matching -> Text -> Int -> Buffer -> Maybe Int
 findFrom m needle from b
   | T.null needle = Nothing
   | otherwise = scan from (size b) <|> scan 0 (min (size b) (from + n - 1))
   where
     n = T.length needle
-    -- Windows overlap by the needle less one, so a match across a seam is
-    -- found in the next window.
     scan !at !end
       | at + n > end = Nothing
       | otherwise =
@@ -713,7 +627,7 @@ findFrom m needle from b
                 i : _ -> Just i
                 [] -> if to >= end then Nothing else scan (to - n + 1) end
 
--- | The last match ending at or before an offset, going around the start.
+-- | Last match ending at or before @before@, wrapping around to the end.
 findBack :: Matching -> Text -> Int -> Buffer -> Maybe Int
 findBack m needle before b
   | T.null needle = Nothing
@@ -727,23 +641,17 @@ findBack m needle before b
            in case lastBetween from end of
                 Nothing -> if from <= start then Nothing else scan (from + n - 1) start
                 found -> found
-    -- Without whole words the window is searched from its end, rather than
-    -- through every match in it, which for a long needle is slow.
     lastBetween from end
-      | matchWord m = case matchesBetween m needle from end b of
-          [] -> Nothing
-          is -> Just (last is)
+      | matchWord m = foldl' (const Just) Nothing (matchesBetween m needle from end b)
       | otherwise =
           let (pre, _) = T.breakOnEnd (matchCase m needle) (matchCase m (Rope.sliceText Chars from end (bufRope b)))
            in if T.null pre then Nothing else Just (from + T.length pre - n)
 
--- | Select the next match after the selection.
 findNext :: Matching -> Text -> Buffer -> Maybe Buffer
 findNext m needle b =
   let from = if hasSelection b then fst (selectionRange b) + 1 else bufCursor b
    in select needle b <$> findFrom m needle (min (size b) from) b
 
--- | Select the previous match before the selection.
 findPrev :: Matching -> Text -> Buffer -> Maybe Buffer
 findPrev m needle b =
   let before = if hasSelection b then snd (selectionRange b) - 1 else bufCursor b

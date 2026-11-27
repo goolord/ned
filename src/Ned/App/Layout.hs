@@ -1,11 +1,4 @@
--- | The window as it was left, kept from one run to the next: its size,
--- whether it filled the screen, and the tree's visibility, width and position.
---
--- It is kept apart from the settings, in ned's folder of the user's state
--- (@~/.local/state/ned@ on Linux, @%LOCALAPPDATA%\\ned@ on Windows), as JSON
--- that nobody is meant to write. The settings are what a first run opens
--- with; after that the window opens as it was closed. A field the file does
--- not have, or cannot be read, keeps what the settings say.
+-- | Persistent window geometry and outer pane layout stored in @layout.json@.
 module Ned.App.Layout
   ( layoutPath
   , loadLayout
@@ -13,8 +6,8 @@ module Ned.App.Layout
   ) where
 
 import Control.Exception (IOException, try)
-import qualified Data.ByteString as BS
 import Data.Aeson.Micro (Object, Parser, Value, decodeStrict, encodeStrict, object, parseMaybe, withObject, (.!=), (.:), (.:?), (.=))
+import qualified Data.ByteString as BS
 import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import NanoUI (Size (..))
@@ -25,22 +18,15 @@ import System.Directory (XdgDirectory (..), createDirectoryIfMissing, getXdgDire
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 
--- | Where the layout is kept.
 layoutPath :: IO FilePath
 layoutPath = (</> "layout.json") <$> getXdgDirectory XdgState "ned"
 
--- | The application with the layout it was last closed with, over what it
--- has from the settings. No file, or one that does not read, leaves it as
--- it is.
 loadLayout :: FilePath -> App -> IO App
 loadLayout path app =
   try @IOException (BS.readFile path) >>= \case
     Left _ -> pure app
     Right bytes -> pure (fromMaybe app (decodeStrict bytes >>= parseMaybe (withObject "layout" (laidOver app))))
 
--- | The fields the file has, each over what the application has already.
--- A size is kept to what is still a window, and the tree to what it can be
--- dragged to.
 laidOver :: App -> Object -> Parser App
 laidOver app o = do
   let WindowLayout (Size w h) maximized treeW outerGrid = appLayout app
@@ -59,26 +45,22 @@ laidOver app o = do
       , appTreeShown = shown
       }
 
--- | Read the small JSON tree that describes the outer pane arrangement.
 parseGridNode :: Value -> Parser G.GridNode
-parseGridNode = withObject "pane grid node" $ \node -> do
-  pane <- node .:? "pane"
-  case pane of
+parseGridNode = withObject "pane grid node" $ \node ->
+  node .:? "pane" >>= \case
     Just paneId -> pure (G.Pane paneId)
     Nothing -> do
       splitId <- node .: "split"
-      axisName <- (node .: "axis" :: Parser T.Text)
-      axis <- case axisName of
-        "vertical" -> pure G.AxisV
-        "horizontal" -> pure G.AxisH
-        _ -> fail "unknown pane grid axis"
+      axis <-
+        (node .: "axis" :: Parser T.Text) >>= \case
+          "vertical" -> pure G.AxisV
+          "horizontal" -> pure G.AxisH
+          _ -> fail "unknown pane grid axis"
       ratio <- node .: "ratio"
       first <- node .: "first" >>= parseGridNode
       second <- node .: "second" >>= parseGridNode
       pure (G.Split splitId axis ratio first second)
 
--- | The outer grid always holds these two panes. Reject a stale or malformed
--- tree rather than restoring an arrangement the views cannot fill.
 validOuterGrid :: G.GridNode -> Bool
 validOuterGrid (G.Split splitId _ ratio (G.Pane first) (G.Pane second)) =
   ((first == treePaneId && second == editorPaneId) || (first == editorPaneId && second == treePaneId))
@@ -91,10 +73,6 @@ validOuterGrid (G.Split splitId _ ratio (G.Pane first) (G.Pane second)) =
     && ratio <= 1
 validOuterGrid _ = False
 
--- | Keep the application's layout for the next run. The file is written
--- beside itself and moved over the old one, so a run that is cut short
--- leaves the old layout rather than half of a new one. A layout that cannot
--- be written is said so on the terminal and is otherwise no matter.
 saveLayout :: FilePath -> App -> IO ()
 saveLayout path app = do
   let tmp = path <> ".new"
@@ -110,9 +88,7 @@ layoutJson app =
     [ "width" .= w
     , "height" .= h
     , "maximized" .= maximized
-    , -- Whole, which is what it was dragged to; what was drawn is a share
-      -- of the row, and a hair off.
-      "treeWidth" .= (fromIntegral (round treeW :: Int) :: Float)
+    , "treeWidth" .= (fromIntegral (round treeW :: Int) :: Float)
     , "treeShown" .= appTreeShown app
     , "outerGrid" .= (gridNodeValue <$> layoutOuterGrid (appLayout app))
     ]
@@ -125,13 +101,8 @@ gridNodeValue (G.PaneTabs _ active _) = object ["pane" .= active]
 gridNodeValue (G.Split splitId axis ratio first second) =
   object
     [ "split" .= splitId
-    , "axis" .= axisName
+    , "axis" .= (case axis of G.AxisV -> "vertical" :: T.Text; G.AxisH -> "horizontal")
     , "ratio" .= ratio
     , "first" .= gridNodeValue first
     , "second" .= gridNodeValue second
     ]
-  where
-    axisName :: T.Text
-    axisName = case axis of
-      G.AxisV -> "vertical"
-      G.AxisH -> "horizontal"

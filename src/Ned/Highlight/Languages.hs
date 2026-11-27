@@ -1,8 +1,4 @@
--- | The languages the editor knows, and how a file is matched to one.
---
--- Each is a 'Lang' built from 'plainText' or 'cLike' by saying what it does
--- differently, so that what a language has in common with its neighbours is
--- written once and what is peculiar to it is what you read here.
+-- | Built-in language definitions and file-extension lookup.
 module Ned.Highlight.Languages
   ( plainText
   , languageFor
@@ -57,21 +53,18 @@ cLike =
 ws :: Text -> Set Text
 ws = Set.fromList . T.words
 
--- | The language of a file, going by its extension, or failing that by its
--- whole name.
+-- | Look up a language by file extension, falling back to full filename.
 languageFor :: FilePath -> Lang
 languageFor path = fromMaybe plainText (known (takeExtension path) <|> known (takeFileName path))
   where
     known key = Map.lookup (map toLower key) languages
 
--- | The language a Markdown fence names, by its name or by an extension it
--- goes by: @haskell@ and @hs@ are both Haskell.
+-- | Look up a language by extension or display name (e.g. @"hs"@ or @"haskell"@).
 languageNamed :: Text -> Maybe Lang
-languageNamed name = Map.lookup ('.' : key) languages <|> find ((== key) . map toLower . T.unpack . langName) (Map.elems languages)
+languageNamed name = Map.lookup ('.' : key) languages <|> find ((== key) . map toLower . T.unpack . langName) languages
   where
     key = map toLower (T.unpack name)
 
--- | The languages, by the extensions and the file names they go by.
 languages :: Map String Lang
 languages =
   Map.fromList
@@ -139,33 +132,35 @@ cabal =
           \source-repository-package package packages"
     }
 
-cKeywords :: Text
-cKeywords =
-  "auto break case const continue default do else enum extern for goto if inline register restrict return \
-  \sizeof static struct switch typedef union volatile while _Alignas _Alignof _Atomic _Generic _Noreturn \
-  \_Static_assert _Thread_local NULL true false"
-
-cTypes :: Text
-cTypes =
-  "void char short int long float double signed unsigned bool size_t ssize_t ptrdiff_t intptr_t uintptr_t \
-  \int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t FILE"
-
 cLang :: Lang
-cLang = cLike {langName = "C", langDirectives = True, langKeywords = ws cKeywords, langTypes = ws cTypes}
+cLang =
+  cLike
+    { langName = "C"
+    , langDirectives = True
+    , langKeywords =
+        ws
+          "auto break case const continue default do else enum extern for goto if inline register restrict return \
+          \sizeof static struct switch typedef union volatile while _Alignas _Alignof _Atomic _Generic _Noreturn \
+          \_Static_assert _Thread_local NULL true false"
+    , langTypes =
+        ws
+          "void char short int long float double signed unsigned bool size_t ssize_t ptrdiff_t intptr_t uintptr_t \
+          \int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t FILE"
+    }
 
 cpp :: Lang
 cpp =
   cLang
     { langName = "C++"
     , langKeywords =
-        ws cKeywords
+        langKeywords cLang
           <> ws
             "alignas alignof and bitand bitor catch class co_await co_return co_yield concept const_cast \
             \consteval constexpr constinit decltype delete dynamic_cast explicit export friend mutable \
             \namespace new noexcept not nullptr operator or private protected public reinterpret_cast \
             \requires static_assert static_cast template this thread_local throw try typeid typename using \
             \virtual xor override final"
-    , langTypes = ws cTypes <> ws "string wstring vector map set unordered_map unordered_set unique_ptr shared_ptr optional variant"
+    , langTypes = langTypes cLang <> ws "string wstring vector map set unordered_map unordered_set unique_ptr shared_ptr optional variant"
     }
 
 rust :: Lang

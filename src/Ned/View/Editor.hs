@@ -1,16 +1,4 @@
--- | The editor's four widgets, and the draw ops they build.
---
--- The line numbers, the text and the two scrollbars are four custom nano-ui
--- widgets rather than one: the toolkit runs a frame for a pointer that only
--- moved when it came over another widget, and takes the cursor's shape from
--- the widget under it, so this is what changes the cursor the moment it
--- crosses onto a scrollbar. The text's widget is the one with the keyboard.
---
--- Nothing here reads input or keeps state. What a frame of the editor works
--- out is "Ned.Editor"'s, and what it hands back, together with the editor
--- itself, is gathered into an 'EditorScene' -- everything the drawing looks at
--- and nothing else. 'editorSceneKey' is a number over the same values, so a
--- frame in which none of them changed builds no ops and repaints nothing.
+-- | Editor custom widgets (gutter, text area, vertical/horizontal scrollbars) and draw ops.
 module Ned.View.Editor
   ( editorView
   ) where
@@ -35,23 +23,8 @@ import Ned.Theme
 import Ned.View.Code
 import Ned.Widget (markOp, rounding, thumbSpan)
 
---------------------------------------------------------------------------------
--- The editor
---------------------------------------------------------------------------------
-
--- | The editor, filling the space its parent gives it: four custom widgets,
--- the line numbers, the text and the upright scrollbar in a row, and the
--- sideways scrollbar in a lane under them. Pass the editor and keep the
--- result; the response is for hanging a context menu on, and the rectangle
--- is the caret's, for putting something by it. It takes the
--- keyboard when @wantFocus@ is set, which an application clears while a
--- field of its own is being typed into, marks the matches of @marks@, and
--- underlines @diagnostics@, each from and to an offset, by its severity.
--- @others@ offers words to complete from besides the text's own.
---
--- @textKey@ names the text the editor holds, and changes when it is another
--- text: two files just opened are at the same version with the caret and the
--- view in the same place, and without it the second would not be drawn.
+-- | Render the editor as four custom widgets (so cursor shape updates per region),
+-- returning its response, updated state, and caret rectangle for popups/IME.
 editorView :: Int -> Bool -> (B.Matching, Text) -> [(Int, Int, Int)] -> Source -> Editor -> NanoUI (Response, Editor, Rect)
 editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
   widGutter <- nextId
@@ -60,8 +33,6 @@ editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
   widHBar <- nextId
   fm <- resolveFontUi (edFontSize ed0) WeightNormal FontStyleNormal FontMono
   cellW <- cellWidth (lineWidthUi fm)
-  -- The whole editor, from where its parts were last frame: the row's left
-  -- and right, and the lane's bottom under it.
   prevGutter <- lastRect widGutter
   prevBar <- lastRect widBar
   prevHBar <- lastRect widHBar
@@ -70,15 +41,11 @@ editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
           Rect gx gy (bx + bw - gx) (hy + hh - gy)
         _ -> Rect 0 0 800 600
 
-  -- Tab would walk the focus off to the menu bar, and a click on a menu takes
-  -- it there; the editor takes it back for as long as it is wanted.
   when wantFocus (holdFocus wid)
 
   fr <- editorFrame wantFocus others rect cellW fm ed0
   let ed1 = efEditor fr
       g = efGeometry fr
-  -- The window hands over typed text only while a widget asks for it, and
-  -- puts the input method's candidates by the caret it is given.
   _ <- useInputMethod wid InputNormal (caretRect g rect ed1)
   let scene =
         EditorScene
@@ -111,8 +78,6 @@ editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
   resp <- columnWith (grow . gap 0 . padAll 0) $ do
     respRow <- rowWith (grow . gap 0 . padAll 0) $ do
       (respGutter, ()) <- customWidgetWithId widGutter (part PartGutter UiCursorDefault (fillH . fixedW (gGutterW g)))
-      -- The text takes the keys a text area does, the editing chords among
-      -- them, so a menu row bound to Ctrl+Z leaves that press to the text.
       (respText, ()) <- customWidgetWithId wid (part PartText UiCursorText grow) {widgetFocusable = True, widgetKeys = KeysType}
       _ <- customWidgetWithId widBar (part PartBar UiCursorDefault (fillH . fixedW scrollBarW))
       pure (respGutter <> respText)
@@ -120,10 +85,8 @@ editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
     pure (respRow <> respHBar)
   pure (resp, ed1, caretRect g rect ed1)
 
--- | Everything the editor's drawing reads.
 data EditorScene = EditorScene
   { esKey :: !Int
-  -- ^ Which text it is ('editorView').
   , esBuffer :: !Buffer
   , esLang :: !Lang
   , esLexStart :: !LexState
@@ -139,12 +102,9 @@ data EditorScene = EditorScene
   , esThumbXHot :: !Bool
   , esWhitespace :: !Bool
   , esBlock :: !(Maybe Int)
-  -- ^ The character a block caret is on, in vim's modes that draw one.
   , esMenu :: !(Maybe Completion)
   }
 
--- | Where the caret is in the window, given the whole editor's rectangle, as
--- the text draws it.
 caretRect :: Geometry -> Rect -> Editor -> Rect
 caretRect g (Rect x y _ _) ed =
   Rect (textX + fromIntegral (B.colToVisual buf ln col) * gCellW g) (y + realToFrac (fromIntegral ln - edScrollY ed) * gLineH g) 2 (gLineH g)
@@ -153,16 +113,16 @@ caretRect g (Rect x y _ _) ed =
     (ln, col) = B.cursorPosition buf
     textX = x + gGutterW g + textPad - edScrollX ed
 
--- | The widgets the editor is made of.
 data Part = PartGutter | PartText | PartBar | PartHBar
 
--- | A number that changes when what a part draws does. The version stands
--- for the text, and the language's name for its rules. The line numbers and
--- the two scrollbars read little of the scene, and are left alone by a caret
--- that blinks or moves along its line.
 editorSceneKey :: Part -> EditorScene -> Int
 editorSceneKey which sc =
   let buf = esBuffer sc
+      (lexTag, lexInt, lexTxt) = case esLexStart sc of
+        LexNormal -> (0 :: Int, 0 :: Int, T.empty)
+        LexBlock d -> (1, d, T.empty)
+        LexString t -> (2, 0, t)
+        LexGap c -> (3, fromEnum c, T.empty)
    in contentKeyOf $ case which of
         PartGutter -> [keyPart (1 :: Int), keyPart (B.lineCount buf), keyPart (esScrollY sc), keyPart (esFontSize sc), keyPart (fst (B.cursorPosition buf))]
         PartBar -> [keyPart (2 :: Int), keyPart (B.lineCount buf), keyPart (esScrollY sc), keyPart (esFontSize sc), keyPart (esThumbHot sc)]
@@ -179,22 +139,18 @@ editorSceneKey which sc =
           , keyPart (esCaretOn sc)
           , keyPart (esWhitespace sc)
           , keyPart (fromMaybe (-1) (esBlock sc))
-          , keyPart (show (esMatching sc))
+          , keyPart (B.matchExact (esMatching sc))
+          , keyPart (B.matchWord (esMatching sc))
           , keyPart (esFind sc)
           , keyPart (show (esDiagnostics sc))
           , keyPart (langName (esLang sc))
-          , keyPart (show (esLexStart sc))
-          , -- The menu's words change with the text, which the version has
-            -- already; what is left is which of them is picked.
-            keyPart (maybe (-1) cmStart (esMenu sc))
+          , keyPart lexTag
+          , keyPart lexInt
+          , keyPart lexTxt
+          , keyPart (maybe (-1) cmStart (esMenu sc))
           , keyPart (maybe (-1) cmPicked (esMenu sc))
           ]
 
--- | The draw ops of one part, given the rectangle that part was laid out in.
--- They are worked out in terms of the whole editor, which starts a gutter to
--- the left of the text, ends an upright scrollbar to its right, and runs a
--- sideways scrollbar along its foot; each part is clipped to its own
--- rectangle.
 drawEditor :: Part -> EditorScene -> Rect -> SmallArray DrawOp
 drawEditor which sc own@(Rect ox oy ow oh) =
   smallArrayFromList $
@@ -223,14 +179,10 @@ drawEditor which sc own@(Rect ox oy ow oh) =
             | maxScrollX g rect buf > 0
             ]
   where
-    -- The whole editor. Nothing a part draws reads a side of it that the
-    -- part's own rectangle does not give.
     rect@(Rect x y w h) = case which of
       PartGutter -> Rect ox oy (ow + scrollBarW) oh
       PartText -> Rect (ox - gGutterW g) oy (ow + gGutterW g + scrollBarW) oh
       PartBar -> Rect (ox + ow - scrollBarW) oy scrollBarW oh
-      -- The sideways bar is a whole of its own: its lane is the editor's
-      -- width, which its own rectangle already spans.
       PartHBar -> own
     buf = esBuffer sc
     g = esGeometry sc
@@ -242,22 +194,15 @@ drawEditor which sc own@(Rect ox oy ow oh) =
     yOff = realToFrac (fromIntegral firstLine - esScrollY sc) * lineH
     lastLine = min (B.lineCount buf - 1) (firstLine + ceiling (h / lineH))
     lineY ln = y + yOff + fromIntegral (ln - firstLine) * lineH
-    -- The cells on screen, with one to spare on either side.
     firstCell = max 0 (floor (esScrollX sc / cellW) - 1) :: Int
     lastCell = firstCell + ceiling (w / cellW) + 2
     cellX c = textX + fromIntegral c * cellW
     textGrid = Grid textX cellW (esFontSize sc) firstCell lastCell
     (thumbTop, thumbH) = thumbSpan (scroller g rect buf) (esScrollY sc)
+    (thumbLeft, thumbW) = thumbSpan (hscroller g rect buf) (realToFrac (esScrollX sc))
     (selFrom, selTo) = B.selectionRange buf
     (caretLine, caretCol) = B.cursorPosition buf
 
-    -- The sideways bar: the lane is the editor's whole width, and the thumb
-    -- stands for the share of the line the view holds.
-    hbar = hscroller g rect buf
-    (thumbLeft, thumbW) = thumbSpan hbar (realToFrac (esScrollX sc))
-
-    -- Each line on screen with its text: the whole of an ordinary line, and
-    -- of a long one the columns on screen.
     rows = lexed (esLexStart sc) [firstLine .. lastLine]
     lexed _ [] = []
     lexed st (ln : rest)
@@ -269,7 +214,6 @@ drawEditor which sc own@(Rect ox oy ow oh) =
               (spans, st') = lexLine (esLang sc) st t
            in ViewRow ln False t spans : lexed st' rest
 
-    -- The cell of a column of a row's line.
     cellIn vr col
       | rowLong vr = col
       | otherwise = cellOfCol (rowText vr) col
@@ -287,12 +231,10 @@ drawEditor which sc own@(Rect ox oy ow oh) =
             | otherwise =
                 let c0 = cellIn vr (max 0 (selFrom - start))
                     c1 = cellIn vr (min len (selTo - start))
-                    -- A selected newline shows as one more cell.
                     c1' = if selTo > start + len then c1 + 1 else c1
                  in band colSelection ln c0 c1'
        in current ++ matches vr ++ selection
 
-    -- A match overlapping the one before is not marked again.
     matches vr =
       let base = if rowLong vr then firstCell else 0
           n = T.length (esFind sc)
@@ -303,8 +245,6 @@ drawEditor which sc own@(Rect ox oy ow oh) =
             | c <- apart 0 (B.matchesIn (esMatching sc) (esFind sc) (rowText vr))
             ]
 
-    -- The indentation of a line: a dot in the middle of each space, and a
-    -- rule along each tab.
     indentation vr
       | rowLong vr = []
       | otherwise = marks 0 (T.unpack (indentOf (rowText vr)))
@@ -318,8 +258,6 @@ drawEditor which sc own@(Rect ox oy ow oh) =
               let next = cell + cellsAt cell '\t'
                in [FillRect (Rect (cellX cell + 2) midY (fromIntegral (next - cell) * cellW - 4) 1) colWhitespace | next > firstCell] ++ marks next cs
 
-    -- What a language server found wrong on a row: a line under it along
-    -- the foot of the row, over the text.
     underlines vr =
       [ FillRect (Rect (cellX c0) (lineY ln + lineH - 2) (fromIntegral (max 1 (c1 - c0)) * cellW) 2) (colDiagnostic sev)
       | let ln = rowLine vr
@@ -334,25 +272,16 @@ drawEditor which sc own@(Rect ox oy ow oh) =
     texts = concatMap lineOps rows
     lineOps vr
       | rowLong vr =
-          [DrawTextStyled (cellX firstCell) (lineY (rowLine vr)) font (T.map visible (rowText vr)) (tokenColor TokPlain) | not (T.null (rowText vr))]
+          [DrawTextStyled (cellX firstCell) (lineY (rowLine vr)) font (T.map (\c -> if c < ' ' then ' ' else c) (rowText vr)) (tokenColor TokPlain) | not (T.null (rowText vr))]
       | otherwise = codeOps textGrid (lineY (rowLine vr)) (rowText vr) (rowSpans vr)
 
-    visible c = if c < ' ' then ' ' else c
-
-    -- The band on the caret's line carries on through the gutter, so that the
-    -- number and the text it belongs to read as one row rather than as a
-    -- highlight that starts where the code does.
     gutterCurrent =
       [ FillRect (Rect ox (lineY caretLine) ow lineH) colCurrentLine
-      | selFrom == selTo
-      , caretLine >= firstLine
-      , caretLine <= lastLine
+      | selFrom == selTo, caretLine >= firstLine, caretLine <= lastLine
       ]
 
     numbers = [lineNumber textGrid (x + gGutterW g) (lineY ln) (ln == caretLine) ln | ln <- [firstLine .. lastLine]]
 
-    -- A bar before the caret's character, or with vim's keys a block over
-    -- it, the character drawn again on it in the colour of the page.
     (blockLine, blockCol) = case esBlock sc of
       Nothing -> (caretLine, caretCol)
       Just off -> let ln = B.lineOf buf off in (ln, off - B.lineStart buf ln)
@@ -376,10 +305,6 @@ drawEditor which sc own@(Rect ox oy ow oh) =
         , cell <= lastCell
         ]
 
-    -- The completion menu, under the word it completes, or over it when
-    -- there is no room below: a row a word, with where each is from in a
-    -- column after it, and the one in the text picked out. The words stand
-    -- on the cells of the word in the text, and the menu is kept to the text.
     menuOps m =
       FillRect menuRect colMenu
         : StrokeRoundedRect menuRect 0 1 colMenuEdge
@@ -411,7 +336,6 @@ drawEditor which sc own@(Rect ox oy ow oh) =
                 ++ [ DrawTextStyled (px + 1 + fromIntegral (wordCells + 3) * cellW) (rowY k) font (T.take noteCells (candNote c)) colGutterText
                    | not (T.null (candNote c))
                    ]
-        -- A lane down the right edge while there are more words than show.
         menuThumb
           | total <= showing = []
           | otherwise =
@@ -420,9 +344,6 @@ drawEditor which sc own@(Rect ox oy ow oh) =
                   top = py + 2 + (trackH - lane) * fromIntegral firstRow / fromIntegral (total - showing)
                in [FillRect (Rect (px + panelW - 4) top 2 lane) colThumb]
 
--- | A line on screen, as the drawing has it: its number, whether it is one of
--- the long ones that are never read whole, the text it shows, and what the
--- lexer made of that.
 data ViewRow = ViewRow
   { rowLine :: !Int
   , rowLong :: !Bool

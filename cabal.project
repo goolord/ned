@@ -18,7 +18,7 @@ source-repository-package
 source-repository-package
   type: git
   location: git@github.com:goolord/nano-rope.git
-  tag: 6a437b10a37e70123a6b3e65263ff251ef1d4333
+  tag: 92b19879e69dd5686280c24638772c2960e11d1b
 
 -- dhall and the CBOR packages under it cap base, containers and
 -- template-haskell below GHC 9.14's, and build against them as they are.

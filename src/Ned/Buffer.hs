@@ -227,7 +227,7 @@ widestLine = widest . Rope.measure . bufRope
 
 -- | A whole line, without its newline.
 lineText :: Buffer -> Int -> Text
-lineText b ln = lineWindow b ln 0 maxBound
+lineText b ln = Rope.getLine ln (bufRope b)
 
 -- | The characters of a line from column @c0@ up to column @c1@.
 lineWindow :: Buffer -> Int -> Int -> Int -> Text

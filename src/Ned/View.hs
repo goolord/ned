@@ -7,7 +7,7 @@ module Ned.View
 
 import Control.Applicative ((<|>))
 import Control.Monad (unless, void, when)
-import Data.Char (isSpace)
+import Data.Char (isSpace, toUpper)
 import Data.Foldable (for_, traverse_)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, intercalate)
@@ -51,7 +51,7 @@ import Ned.FileTree (FileTree (..), minTreeWidth, rootName)
 import Ned.Highlight (Lang, LexState (LexNormal), Span (..), TokenKind (TokPlain), languageNamed, lexLine, plainText)
 import Ned.Lsp (Diagnostic (..), severityName)
 import Ned.Picker (Item (..))
-import Ned.Theme (colDiagnostic, paneChrome, tokenColor, tokenWeight)
+import Ned.Theme (colDiagnostic, colMenu, colPreview, modalSurface, paneChrome, tokenColor, tokenWeight)
 import Ned.View.Chrome
 import Ned.View.CommandPalette (commandPaletteOverlay)
 import Ned.View.Editor (editorView)
@@ -101,7 +101,7 @@ appView ref = do
     pure (editorSig app2)
 
   appP <- readApp ref
-  (picker, picked) <- pickerOverlay (cfgBufferFontSize (appConfig appP)) (appPicker appP)
+  (picker, picked) <- pickerOverlay (cfgBufferFontSize (appConfig appP)) (edFontSize (appEditor appP)) (appPicker appP)
   modifyApp ref (\a -> a {appPicker = picker})
   for_ picked $ \item -> openFile ref (itemLine item) (itemPath item)
 
@@ -150,7 +150,7 @@ editorPane ref app1 unblocked tags respRef pid pctx =
     scope $ do
       appTabs <- readApp ref
       for_ (paneOf pid appTabs) $ \pt ->
-        when (length (paneDocs pt) > 1 || not (null (appPanes appTabs))) (docTabs ref pid pt (pgcRect pctx))
+        when (length (paneDocs pt) > 1 || not (null (appPanes appTabs))) (docTabs ref pid (pid == appPaneKey appTabs) pt (pgcRect pctx))
     beforePress <- readApp ref
     inp <- askInput
     for_ (paneOf pid beforePress) $ \pt ->
@@ -192,7 +192,7 @@ editorPane ref app1 unblocked tags respRef pid pctx =
           markdownPreview ref previewSource ed0
           pure (Nothing, ed0, Rect 0 0 0 0)
         Nothing -> do
-          (resp, updated, caretRect') <- editorView (docKey doc) wantFocus marks diags (otherWords tags appNow) ed0
+          (resp, updated, caretRect') <- editorView (docKey doc) focused wantFocus marks diags (otherWords tags appNow) ed0
           pure (Just resp, updated, caretRect')
       for_ mResp $ \resp -> liftIO (modifyIORef' respRef (++ [(pid, resp)]))
       when (not isPreview && any (not . null . vimRequests) (edVim ed)) requestFrame
@@ -214,7 +214,7 @@ editorPane ref app1 unblocked tags respRef pid pctx =
 unsavedModal :: IORef App -> App -> NanoUI ()
 unsavedModal ref app = do
   let (question, ask) = maybe ("", "") (pendingQuestion app) (appPending app)
-  (closeResp, _) <- modal' (constVar (isJust (appPending app))) "Unsaved changes" $ do
+  (closeResp, _) <- styled modalSurface . modal' (constVar (isJust (appPending app))) "Unsaved changes" $ do
     labelWith fillW question
     labelWith (fillW . fontMuted) ask
     rowWith (fillW . gap 8 . itemsCenter . justifyEnd) $ do
@@ -231,59 +231,82 @@ unsavedModal ref app = do
 hoverPopup :: IORef App -> Rect -> NanoUI ()
 hoverPopup ref caret = do
   a <- readApp ref
+  uiSize <- uiFontSize
   let shown = case appHover a of
         Just (at, tip) | at == hoverAt a -> Just tip
         _ -> Nothing
       bareScroll = defaultScrollConfig {scrollBare = True}
+      hoverSize = max 12 (uiSize * 0.92)
   (resp, _) <-
-    popupWith' (constVar (isJust shown)) (defaultPopupConfig (AnchorRect caret)) {popupPlacement = PlacementBelow} (fixedW 560 . maxH 420) $
-      for_ shown $ \case
-        TipDoc doc -> scrollConfigured bareScroll fillW (void (markdownConfigured (appMarkdownLayout a) (codeColoured (edLang (appEditor a))) doc))
-        TipDiagnostics ds -> scrollConfigured bareScroll (tight . gap 10 . fillW) (mapM_ diagnosticTip ds)
+    styled modalSurface $
+      popupWith' (constVar (isJust shown)) (defaultPopupConfig (AnchorRect caret)) {popupPlacement = PlacementBelow} (fixedW 560 . maxH 420 . padXY 4 4) $
+        for_ shown $ \case
+          TipDoc doc ->
+            scrollConfigured bareScroll (fillW . padXY 4 2) $
+              void (markdownConfigured (appMarkdownLayout a) (codeColoured hoverSize (edLang (appEditor a))) {mdText = fontSize hoverSize} doc)
+          TipDiagnostics ds ->
+            scrollConfigured bareScroll (padXY 4 2 . tight . gap 10 . fillW) $
+              sequence_ (intercalate [separator] (map ((: []) . diagnosticTip hoverSize) ds))
   when (respClicked resp || (isJust (appHover a) && isNothing shown)) (modifyApp ref (\a' -> a' {appHover = Nothing}))
 
-diagnosticTip :: Diagnostic -> NanoUI ()
-diagnosticTip d =
-  columnWith (tight . gap 2 . fillW) $ do
-    labelWith (tight . fontColor (colDiagnostic (diagSeverity d))) (severityName (diagSeverity d))
-    void (richTextWith (tight . fillW . fontMono) [inlineText (T.replace "\t" "    " (T.stripEnd (diagMessage d)))])
+diagnosticTip :: Float -> Diagnostic -> NanoUI ()
+diagnosticTip size d =
+  rowWith (tight . gap 10 . fillW) $ do
+    box (fixedW 2 . fillH) (colDiagnostic (diagSeverity d))
+    columnWith (tight . gap 3 . grow) $ do
+      labelWith (tight . fontSemiBold . fontSize (size * 0.9) . fontColor (colDiagnostic (diagSeverity d))) (titleCase (severityName (diagSeverity d)))
+      void (richTextWith (tight . fillW . fontMono . fontSize (size * 0.94)) [inlineText (T.replace "\t" "    " (T.stripEnd (diagMessage d)))])
+  where
+    titleCase t = case T.uncons t of
+      Nothing -> t
+      Just (c, rest) -> T.cons (toUpper c) rest
 
-codeColoured :: Lang -> MarkdownConfig
-codeColoured lang =
+codeColoured :: Float -> Lang -> MarkdownConfig
+codeColoured codeSize lang =
   defaultMarkdownConfig
     { mdBlock = \own -> \case
         CodeBlock info code ->
           let name = T.takeWhile (not . isSpace) info
               fenced = if T.null name then lang else fromMaybe plainText (languageNamed name)
-           in Nothing <$ codeBlock name fenced code
+           in Nothing <$ codeBlock codeSize name fenced code
         b -> own b
     }
 
-codeBlock :: Text -> Lang -> Text -> NanoUI ()
-codeBlock name lang code = do
+codeBlock :: Float -> Text -> Lang -> Text -> NanoUI ()
+codeBlock codeSize name lang code = do
   theme <- uiTheme
-  size <- uiFontSize
-  styled (panelStyle (background (styleBg (themeInput theme)) . borderColor (themeSeparator theme) . cornerRadius 6)) $
-    panelWith (padXY 10 8 . gap 4 . fillW) $ do
-      scope $ rowWith (tight . fillW . itemsCenter . justifyBetween) $ do
-        labelWith (tight . fontMuted . fontSizeScale 0.8) name
-        whenM (styled subtle (buttonWith (padXY 6 1 . fontSize (0.8 * size)) "Copy")) $
+  let copyBtn =
+        whenM (styled subtle (buttonWith (padXY 6 1 . fontSize (max 10 (codeSize * 0.8))) "Copy")) $
           void (setClipboard code)
-      void (richTextWith (tight . fillW . fontMono) (codePieces lang code))
+  styled (panelStyle (background (styleBg (themeInput theme)) . borderColor (themeSeparator theme) . cornerRadius 6)) $
+    panelWith (padXY 10 8 . gap 6 . fillW) $
+      if T.null name
+        then rowWith (tight . fillW . gap 8 . itemsStart) $ do
+          void (richTextWith (tight . grow . fontMono . fontSize codeSize) (codePieces lang code))
+          copyBtn
+        else do
+          scope $ rowWith (tight . fillW . itemsCenter . justifyBetween) $ do
+            labelWith (tight . fontMuted . fontSize (max 10 (codeSize * 0.8))) name
+            copyBtn
+          void (richTextWith (tight . fillW . fontMono . fontSize codeSize) (codePieces lang code))
 
 markdownPreview :: IORef App -> Int -> Editor -> NanoUI ()
 markdownPreview ref key ed = do
   let buf = edBuffer ed
       bufferText = Rope.toText (B.bufRope buf)
+      sz = edFontSize ed
+      cfg = (codeColoured sz (edLang ed)) {mdText = fontSize sz}
   (source, doc) <- cachedMarkdown ref key (B.bufVersion buf) bufferText
   blocks <- appMarkdownLayout <$> readApp ref
-  if T.null (T.strip source)
-    then labelWith (grow . fillW . padAll 16 . fontMuted) "Write Markdown in the editor to see it here."
-    else do
-      clicked <- scrollWith (grow . fillW . padXY 16 12) (markdownConfigured blocks (codeColoured (edLang ed)) doc)
-      for_ clicked $ \url -> do
-        opened <- liftIO (openUrl url)
-        setStatus ref (if opened then "Opened link" else "Could not open link")
+  styled (pageColor colPreview) $
+    if T.null (T.strip source)
+      then scrollWith (grow . fillW . padXY 20 14) $
+        labelWith (fillW . fontMuted . fontSize sz) "Write Markdown in the editor to see it here."
+      else do
+        clicked <- scrollWith (grow . fillW . padXY 20 14) (markdownConfigured blocks cfg doc)
+        for_ clicked $ \url -> do
+          opened <- liftIO (openUrl url)
+          setStatus ref (if opened then "Opened link" else "Could not open link")
 
 cachedMarkdown :: IORef App -> Int -> Int -> Text -> NanoUI (Text, MarkdownDoc)
 cachedMarkdown ref key version source = do
@@ -430,21 +453,21 @@ tabGhost held docs target = do
   let V2 mx my = htPos held
       accent = themeAccent theme
       zone = pgdRect <$> target
-      ghost = Rect (mx + 12) (my + 12) 112 28
-      title = maybe "Untitled" (T.take 12 . docName) (find ((== htDoc held) . docKey) docs)
+      ghost = Rect (mx + 12) (my + 12) 124 28
+      title = maybe "Untitled" (T.take 14 . docName) (find ((== htDoc held) . docKey) docs)
       version = contentKeyOf [keyPart title, keyPart (mx, my), keyPart (rectParts <$> zone)]
    in void $
         drawingVersioned version (pinAt 0 0 . grow . pointer PointerPass) $ \_ ->
           smallArrayFromList $
-            maybe [] (\z -> [FillRect z (withAlpha accent 0.13), StrokeRoundedRect z 0 1 accent]) zone
-              <> [ FillRoundedRect ghost 2 (withAlpha accent 0.19)
-                 , StrokeRoundedRect ghost 2 1 (withAlpha accent 0.5)
+            maybe [] (\z -> [FillRect z (withAlpha accent 0.12), StrokeRoundedRect z 2 1 (withAlpha accent 0.75)]) zone
+              <> [ FillRoundedRect ghost 4 (withAlpha colMenu 0.94)
+                 , StrokeRoundedRect ghost 4 1 (withAlpha accent 0.7)
                  , DrawTextStyled
-                     (mx + 18)
-                     (my + 16 + (28 - fmLineHeight fm) / 2)
-                     (TextFont 0 FontRegular WeightNormal FontStyleNormal DecorationNone False)
+                     (mx + 20)
+                     (my + 12 + (28 - fmLineHeight fm) / 2)
+                     (TextFont 0 FontRegular WeightSemiBold FontStyleNormal DecorationNone False)
                      title
-                     (withAlpha (styleFg (themePanel theme)) 0.6)
+                     (styleFg (themePanel theme))
                  ]
 
 rectParts :: Rect -> (Float, Float, Float, Float)

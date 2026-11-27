@@ -30,42 +30,57 @@ import System.FilePath (takeFileName)
 -- Overlay layout
 --------------------------------------------------------------------------------
 
-pickerOverlay :: Float -> Maybe Picker -> NanoUI (Maybe Picker, Maybe Item)
-pickerOverlay size mpk = do
+pickerOverlay :: Float -> Float -> Maybe Picker -> NanoUI (Maybe Picker, Maybe Item)
+pickerOverlay listSize previewSize mpk = do
   winW <- windowWidth
   winH <- windowHeight
   let whole v = fromIntegral (floor v :: Int)
       panelW = whole (max 500 (winW - 28))
       panelH = whole (max 320 (winH - 28))
   (dismissResp, out) <-
-    modalPanelWith' (fixedWH panelW panelH . gap 0 . padAll 1) (constVar (isJust mpk)) $
-      maybe (pure (Nothing, Nothing)) (pickerBody size (panelW - 2)) mpk
+    styled modalSurface $
+      modalPanelWith' (fixedWH panelW panelH . gap 0 . padAll 1) (constVar (isJust mpk)) $
+        maybe (pure (Nothing, Nothing)) (pickerBody listSize previewSize (panelW - 2)) mpk
   let (kept, chosen) = fromMaybe (Nothing, Nothing) out
       left = if respClicked dismissResp then Nothing else kept
   when (isNothing left) (mapM_ (liftIO . closePicker) mpk)
   pure (left, chosen)
 
-pickerBody :: Float -> Float -> Picker -> NanoUI (Maybe Picker, Maybe Item)
-pickerBody size bodyW pk0 = do
-  fm <- resolveFontUi size WeightNormal FontStyleNormal FontMono
+pickerBody :: Float -> Float -> Float -> Picker -> NanoUI (Maybe Picker, Maybe Item)
+pickerBody listSize previewSize bodyW pk0 = do
+  fm <- resolveFontUi listSize WeightNormal FontStyleNormal FontMono
   cellW <- cellWidth (lineWidthUi fm)
+  pvFm <- resolveFontUi previewSize WeightNormal FontStyleNormal FontMono
+  pvCellW <- cellWidth (lineWidthUi pvFm)
   let rowsW = fromIntegral (round (min (bodyW * 0.42) (60 * cellW)) :: Int)
       headH = fromIntegral (round (lineHeight fm + 10) :: Int)
-  rowWith (tight . gap 0 . fillW . fillH) $ do
-    (pk2, chosen, closed) <- columnWith (tight . gap 0 . fixedW rowsW . fillH) $ do
-      (resp, typed) <- prompt size headH pk0
-      holdFocus (respId resp)
-      pk1 <- liftIO (restock pk0 typed (respSubmitted resp))
-      liftIO (untilSettled pk1) >>= mapM_ wakeAfter
-      separator
-      rowsPane size fm cellW rowsW pk1
-    separator
-    pk3 <- liftIO (ensurePreview pk2) >>= \pkp ->
-      columnWith (tight . gap 0 . grow . fillH) $ do
-        previewHeading headH pkp
+  columnWith (tight . gap 0 . fillW . fillH) $ do
+    (pk3, chosen, closed) <- rowWith (tight . gap 0 . fillW . grow) $ do
+      (pk2, chosen, closed) <- columnWith (tight . gap 0 . fixedW rowsW . fillH) $ do
+        (resp, typed) <- prompt listSize headH pk0
+        holdFocus (respId resp)
+        pk1 <- liftIO (restock pk0 typed (respSubmitted resp))
+        liftIO (untilSettled pk1) >>= mapM_ wakeAfter
         separator
-        previewBody size fm cellW pkp
+        rowsPane listSize fm cellW rowsW pk1
+      separator
+      pk3 <- liftIO (ensurePreview pk2) >>= \pkp ->
+        columnWith (tight . gap 0 . grow . fillH) $ do
+          previewHeading headH pkp
+          separator
+          previewBody previewSize pvFm pvCellW pkp
+      pure (pk3, chosen, closed)
+    separator
+    pickerFooter pk3
     pure (if closed || isJust chosen then Nothing else Just pk3, chosen)
+
+pickerFooter :: Picker -> NanoUI ()
+pickerFooter pk =
+  rowWith (padXY 10 4 . tight . fillW . gap 12 . itemsCenter) $ do
+    let root = let n = takeFileName (pkRoot pk) in if null n then pkRoot pk else n
+    labelWith (tight . fontMuted . fontSemiBold . fontSizeScale 0.8) (T.pack root)
+    flex
+    labelWith (tight . fontMuted . fontSizeScale 0.8) "\x2191/\x2193 Ctrl+N/P select   \x00B7   Ctrl+U/D preview   \x00B7   Enter open   \x00B7   Esc close"
 
 prompt :: Float -> Float -> Picker -> NanoUI (Response, Text)
 prompt size h pk = do
@@ -87,7 +102,15 @@ prompt size h pk = do
   wasCleared <- liftIO (readIORef cleared)
   pure (resp, if wasCleared then "" else typed)
   where
-    bare t = inputStyle (borderWidth 0 . cornerRadius 0 . background (themeWindow t)) t
+    bare t =
+      inputStyle
+        ( borderWidth 0
+            . cornerRadius 0
+            . background (themeWindow t)
+            . hoverBackground (themeWindow t)
+            . pressBackground (themeWindow t)
+        )
+        t
     counted
       | srcLive (pkSource pk) = showT (hitCount pk) <> pending
       | otherwise = showT (hitCount pk) <> "/" <> showT (pkTaken pk) <> pending
@@ -106,8 +129,9 @@ clearIcon =
 icon :: ByteString -> Svg
 icon = either (error . ("Ned.View.Picker: an icon did not parse: " <>)) id . parseSvg
 
-borderless :: NanoUI a -> NanoUI a
-borderless = styled (windowStyle (borderWidth 0))
+-- | Borderless scroll-container surface inside 'NodeModal' (which paints scroll wells with 'themePopup').
+scrollSurface :: (Theme -> Color) -> NanoUI a -> NanoUI a
+scrollSurface bg = styled (\t -> popupStyle (borderWidth 0 . cornerRadius 0 . background (bg t)) (windowStyle (borderWidth 0) t))
 
 chorded :: Input -> Char -> Bool
 chorded inp c = K.shortcutIn (K.ctrl <> K.key c) inp
@@ -170,15 +194,15 @@ rowsPane size fm cellW rowsW pk0 = do
       key =
         contentKeyOf
           [ keyPart (pkQuery pk1), keyPart (pkTaken pk1), keyPart count, keyPart cursor, keyPart hovered
-          , keyPart (pkNameCells pk2), keyPart first, keyPart last', keyPart (rsMaxW scene)
+          , keyPart (pkNameCells pk2), keyPart first, keyPart last', keyPart (rsMaxW scene), keyPart size
           ]
       above = fromIntegral first * lineH
       inView = fromIntegral (max 0 (last' - first + 1)) * lineH
       below = fromIntegral (max 0 (count - last' - 1)) * lineH
   _ <-
-    borderless . scrollWith (tight . gap 0 . fillH . fixedW rowsW) $
+    scrollSurface themeWindow . scrollWith (tight . gap 0 . fillH . fixedW rowsW) $
       if count <= 0
-        then scope $ columnWith (padXY (rowMark + rowPad) 6 . tight . fillW) $
+        then scope $ columnWith (padXY (rowMark + rowPad) 8 . tight . fillW) $
           void (richTextWith (fillW . fontMuted) [inlineText emptyNote])
         else scope $ do
           spacerH above
@@ -240,14 +264,15 @@ drawRows cdc sc rect@(Rect x y w _) =
           ix = x + rowMark + rowPad
           tx = ix + rowIcon
           ty = ry + (lineH - rsTextH sc) / 2
-          cells = max 0 (floor ((roomW - (tx - x) - rowPad) / cellW))
+          cells = max 0 (floor ((roomW - (tx - x) - rowPad - 4) / cellW))
           hitRow = isJust (itemLine item)
           name = rowLead item
           base = T.length (itemText item) - T.length name
           folder = rowTrail item
           folderCell = max (rsNameCells sc + 3) (T.length name + 3)
+          nameShown = clipEnd cells name
           (folderShown, dropped)
-            | hitRow = (T.take (cells - folderCell) folder, 0)
+            | hitRow = (clipEnd (cells - folderCell) folder, 0)
             | otherwise = clipFront (cells - folderCell) folder
           matched k = U.elem k pos
           nameColor k
@@ -266,7 +291,7 @@ drawRows cdc sc rect@(Rect x y w _) =
        in backdrop
             ++ mark
             ++ fileIcon ix (ry + lineH / 2) (languageTint theme (itemPath item))
-            ++ glyphs 0 (T.take cells name) nameColor
+            ++ glyphs 0 nameShown nameColor
             ++ glyphs folderCell folderShown folderColor
 
 rowLead, rowTrail :: Item -> Text
@@ -276,6 +301,13 @@ rowLead item = case itemLine item of
 rowTrail item = case itemLine item of
   Nothing -> T.dropEnd 1 (fst (T.breakOnEnd "/" (itemText item)))
   Just _ -> itemText item
+
+clipEnd :: Int -> Text -> Text
+clipEnd cells txt
+  | cells <= 0 = ""
+  | T.length txt <= cells = txt
+  | cells <= 1 = "\x2026"
+  | otherwise = T.take (cells - 1) txt <> "\x2026"
 
 clipFront :: Int -> Text -> (Text, Int)
 clipFront cells txt
@@ -310,7 +342,7 @@ previewHeading h pk =
 previewBody :: Float -> FontMetrics -> Float -> Picker -> NanoUI Picker
 previewBody size fm cellW pk0
   | not (T.null (pvNote pv)) = scope $ do
-      columnWith (padXY rowPad 6 . tight . grow . fillH) $
+      columnWith (padXY 12 10 . tight . grow . fillH) $
         void (richTextWith (fillW . fontMuted) [inlineText (pvNote pv)])
       pure pk0
   | otherwise = scope $ do
@@ -318,17 +350,18 @@ previewBody size fm cellW pk0
       sid <- currentId
       metrics <- getScrollMetrics sid
       let lineH = lineHeight fm
+          topPad = 4
           lns = pvLines pv
           count = sizeofSmallArray lns
           digits = max 2 (length (show (max 1 (pvFirst pv + count))))
           gutterW = fromIntegral (digits + 2) * cellW
           Rect _ _ viewW viewH = maybe (Rect 0 0 400 400) scrollViewport metrics
-          contentW = max viewW (gutterW + fromIntegral (pvWidest pv) * cellW + rowPad)
-          contentH = max viewH (fromIntegral count * lineH)
+          contentW = max viewW (gutterW + fromIntegral (pvWidest pv) * cellW + rowPad + 6)
+          contentH = max viewH (topPad + fromIntegral count * lineH + topPad)
           hitAt = case pvHit pv of
             Just ln | ln - pvFirst pv >= 0, ln - pvFirst pv < count -> Just (ln - pvFirst pv)
             _ -> Nothing
-          openY = maybe 0 (\i -> max 0 ((fromIntegral i - viewH / lineH / 3) * lineH)) hitAt
+          openY = maybe 0 (\i -> max 0 (topPad + (fromIntegral i - viewH / lineH / 3) * lineH)) hitAt
           openX = case hitAt of
             Just i
               | PreviewLine _ _ ((a, b) : _) <- indexSmallArray lns i
@@ -351,12 +384,12 @@ previewBody size fm cellW pk0
               , csViewW = viewW
               }
       _ <-
-        borderless . scroll2DWith (tight . gap 0 . grow . fillH) $
+        scrollSurface (const colBackground) . scroll2DWith (tight . gap 0 . grow . fillH) $
           customWidget
             defaultCustomWidgetSpec
               { widgetLayout = fixedWH contentW contentH
               , widgetDraw = \_ r -> drawCode scene r
-              , widgetContent = contentKeyOf [keyPart (pvVersion pv), keyPart (csScrollX scene), keyPart viewW]
+              , widgetContent = contentKeyOf [keyPart (pvVersion pv), keyPart (csScrollX scene), keyPart viewW, keyPart size]
               , widgetCursor = Just (\_ _ _ -> UiCursorDefault)
               , widgetDamageSlop = 0
               }
@@ -381,10 +414,11 @@ drawCode sc rect@(Rect x y w h) =
     pv = csPreview sc
     count = sizeofSmallArray (pvLines pv)
     lineH = csLineH sc
-    lineY i = y + fromIntegral i * lineH
+    topPad = 4
+    lineY i = y + topPad + fromIntegral i * lineH
     gx = x + csScrollX sc
     firstCell = max 0 (floor (csScrollX sc / csCellW sc) - 1)
-    textGrid = Grid (x + csGutterW sc) (csCellW sc) (csFontSize sc) firstCell (firstCell + ceiling (csViewW sc / csCellW sc) + 2)
+    textGrid = Grid (x + csGutterW sc + 6) (csCellW sc) (csFontSize sc) firstCell (firstCell + ceiling (csViewW sc / csCellW sc) + 2)
     isHit i = pvHit pv == Just (pvFirst pv + i)
 
     lineOps i =
@@ -395,4 +429,6 @@ drawCode sc rect@(Rect x y w h) =
 
     gutter =
       FillRect (Rect gx y (csGutterW sc) h) colGutter
-        : [lineNumber textGrid (gx + csGutterW sc) (lineY i) (isHit i) (pvFirst pv + i) | i <- [0 .. count - 1]]
+        : FillRect (Rect (gx + csGutterW sc - 1) y 1 h) colGutterRule
+        : [FillRect (Rect gx (lineY i) (csGutterW sc - 1) lineH) colCurrentLine | i <- [0 .. count - 1], isHit i]
+          ++ [lineNumber textGrid (gx + csGutterW sc) (lineY i) (isHit i) (pvFirst pv + i) | i <- [0 .. count - 1]]

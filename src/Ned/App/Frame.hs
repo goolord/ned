@@ -42,15 +42,27 @@ pollDialogs ref app = do
 appChords :: IORef App -> App -> NanoUI ()
 appChords ref app = do
   inp <- askInput
-  unless (modalUp app || null (inputKeys inp)) $
-    forM_ bindings $ \(chord, action) ->
-      unless (isJust (edCompletion (appEditor app)) && chord `elem` [chordNew, chordFindFile]) $
-        whenM (shortcut chord) action
+  unless (null (inputKeys inp)) $
+    if modalUp app
+      then when (isJust (appPicker app)) (forM_ (zoomBindings ref) (\(chord, action) -> when (K.shortcutIn chord inp) action))
+      else
+        forM_ bindings $ \(chord, action) ->
+          unless (isJust (edCompletion (appEditor app)) && chord `elem` [chordNew, chordFindFile]) $
+            whenM (shortcut chord) action
   when (inputKeysElem KeyEscape (inputKeys inp) && appBar app /= BarNone && not (modalUp app)) (closeBar ref)
   where
     bindings
       | isJust (edVim (appEditor app)) = filter ((`notElem` vimChords) . fst) (appBindings ref) <> vimBindings ref
       | otherwise = appBindings ref
+
+zoomBindings :: IORef App -> [(K.Shortcut, NanoUI ())]
+zoomBindings ref =
+  [ (chordZoomIn, zoom ref (* 1.1))
+  , (K.ctrl <> K.shift <> K.key '=', zoom ref (* 1.1))
+  , (K.ctrl <> K.key '+', zoom ref (* 1.1))
+  , (chordZoomOut, zoom ref (/ 1.1))
+  , (chordZoomReset, resetZoom ref)
+  ]
 
 appBindings :: IORef App -> [(K.Shortcut, NanoUI ())]
 appBindings ref =
@@ -73,12 +85,8 @@ appBindings ref =
   , (chordMarkdownPreview, toggleMarkdownPreview ref)
   , (chordFindFile, openPicker ref fileSource)
   , (chordDefinition, gotoDefinition ref)
-  , (chordZoomIn, zoom ref (* 1.1))
-  , (K.ctrl <> K.shift <> K.key '=', zoom ref (* 1.1))
-  , (K.ctrl <> K.key '+', zoom ref (* 1.1))
-  , (chordZoomOut, zoom ref (/ 1.1))
-  , (chordZoomReset, resetZoom ref)
   ]
+    <> zoomBindings ref
 
 vimBindings :: IORef App -> [(K.Shortcut, NanoUI ())]
 vimBindings ref = [(K.ctrl <> K.key c, focusToward ref c) | c <- "hjkl"]
@@ -91,7 +99,7 @@ syncTitle ref app =
         setWindowTitle t
 
 -- | Snapshot of chrome-visible state used to trigger a follow-up frame after in-frame IORef mutations.
-chromeSig :: App -> (Text, Bool, Bool, Bool, Bool, Maybe PaletteState, Text, (Bool, Bool, Int), [Word64], (Int, [(Int, Bool)], (Int, Maybe FilePath)))
+chromeSig :: App -> (Text, Bool, Bool, Bool, Bool, Maybe PaletteState, Text, (Bool, Bool, Int), [Word64], (Int, Int, [(Int, Bool)], (Int, Maybe FilePath)))
 chromeSig a =
   ( appOpenMenu a
   , appBar a == BarNone
@@ -103,6 +111,7 @@ chromeSig a =
   , (appTreeShown a, appTreeFocus a, FT.ftVersion (appTree a))
   , map paneKey (appPanes a)
   , ( pickerSig (appPicker a)
+    , length (frontDiagnostics a)
     , [(docKey d, docDirty d) | d <- appDocs a]
     , (appDocKey a, appPath a)
     )

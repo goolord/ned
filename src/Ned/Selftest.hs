@@ -440,6 +440,15 @@ selftestIn dir mfile say = do
     settle 20 >>= landedOn "query 'demo'" "demo.hs"
     shot "13-picker-preview.bmp"
 
+    -- Zooming while picker is open scales buffer & preview font size live
+    sizeBeforeZoom <- edFontSize . appEditor <$> getApp
+    chord '=' >> chord '=' >> idle
+    sizeAfterZoom <- edFontSize . appEditor <$> getApp
+    assert (sizeAfterZoom > sizeBeforeZoom) ("Ctrl+= in picker did not zoom buffer/preview: " <> show (sizeBeforeZoom, sizeAfterZoom))
+    shot "13b-picker-zoomed.bmp"
+    chord '0' >> idle
+    edFontSize . appEditor <$> getApp >>= assertEq "Ctrl+0 in picker reset zoom" sizeBeforeZoom
+
     chord 'd' >> idle >> shot "14-picker-scrolled.bmp"
     chord 'u' >> idle
 

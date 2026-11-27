@@ -120,6 +120,10 @@ main = do
   check "whole word backwards" (Just 22) (B.bufAnchor <$> B.findPrev whole "foo" words')
   check "whole word punctuation edge" (Just 16) (B.bufAnchor <$> B.findNext whole "(foo" words')
   check "whole word missing" Nothing (B.bufAnchor <$> B.findNext whole "oo" words')
+  let counted = B.fromText "foo bar foo baz foo"
+  check "countMatches total" (Nothing, 3, False) (B.countMatches 999 nocase "foo" counted)
+  check "countMatches active selection" (Just 2, 3, False) (B.countMatches 999 nocase "foo" (B.setCursor True 11 (B.setCursor False 8 counted)))
+  check "countMatches capped" (Nothing, 2, True) (B.countMatches 2 nocase "foo" counted)
 
   -- Long lines and widest-line measure ---------------------------------------
   let long = B.fromText (T.replicate 100000 "x" <> "\nshort")

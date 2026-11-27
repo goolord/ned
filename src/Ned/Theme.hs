@@ -2,9 +2,11 @@
 module Ned.Theme
   ( -- * Editor surface
     colBackground
+  , colPreview
   , colGutter
   , colGutterText
   , colGutterActive
+  , colGutterRule
   , colCurrentLine
   , colSelection
   , colFindMatch
@@ -13,10 +15,13 @@ module Ned.Theme
   , colThumb
   , colThumbHot
   , colWhitespace
+  , colIndentGuide
   , colDiagnostic
   , colMenu
   , colMenuEdge
   , colMenuPicked
+  , colMenuShadow
+  , colMenuMatch
 
     -- * Syntax tokens
   , tokenColor
@@ -25,6 +30,8 @@ module Ned.Theme
     -- * Chrome
   , menuChrome
   , paneChrome
+  , modalSurface
+  , tabChrome
   , windowEdge
   , closeRed
   , TreeColors (..)
@@ -48,19 +55,22 @@ rgba v a = colorRGBA (fromIntegral (v `shiftR` 16)) (fromIntegral (v `shiftR` 8)
 -- Editor surface (Tomorrow Night Min)
 --------------------------------------------------------------------------------
 
-colBackground, colGutter, colGutterText, colGutterActive, colCurrentLine, colSelection, colFindMatch, colCaret, colTrack, colThumb, colThumbHot, colWhitespace :: Color
+colBackground, colPreview, colGutter, colGutterText, colGutterActive, colGutterRule, colCurrentLine, colSelection, colFindMatch, colCaret, colTrack, colThumb, colThumbHot, colWhitespace, colIndentGuide :: Color
 colBackground = rgb 0x1E1F21
+colPreview = rgb 0x1A1B1D
 colGutter = rgb 0x1E1F21
-colGutterText = rgb 0x7A7D85   -- 4.0:1 contrast on colBackground
-colGutterActive = rgb 0xFFFFFF
-colCurrentLine = rgba 0x373B41 0x80
-colSelection = rgba 0x373B41 0xC0
-colFindMatch = rgba 0xF0C674 0x3E
+colGutterText = rgb 0x5C6069
+colGutterActive = rgb 0xE2E4E6
+colGutterRule = rgba 0x373B41 0x70
+colCurrentLine = rgba 0x2F333B 0x88
+colSelection = rgba 0x3D4E68 0xB8
+colFindMatch = rgba 0xF0C674 0x3C
 colCaret = rgb 0x8ABEB7
 colTrack = rgba 0x1D1F21 0xC0
-colThumb = rgb 0x63666E
-colThumbHot = rgb 0x7A7D85
+colThumb = rgba 0x7A7D85 0x6E
+colThumbHot = rgba 0x9FA3AD 0xB8
 colWhitespace = rgb 0x4D5057
+colIndentGuide = rgba 0x4D5057 0x4E
 
 -- | LSP diagnostic underline color by severity (1=error, 2=warning, other=info/hint).
 colDiagnostic :: Int -> Color
@@ -69,10 +79,12 @@ colDiagnostic = \case
   2 -> rgb 0xF0C674
   _ -> rgb 0x81A2BE
 
-colMenu, colMenuEdge, colMenuPicked :: Color
-colMenu = rgb 0x282A2E
-colMenuEdge = rgb 0x373B41
-colMenuPicked = rgb 0x373B41
+colMenu, colMenuEdge, colMenuPicked, colMenuShadow, colMenuMatch :: Color
+colMenu = rgb 0x23252A
+colMenuEdge = rgb 0x3E424A
+colMenuPicked = rgb 0x313640
+colMenuShadow = rgba 0x000000 0x68
+colMenuMatch = rgb 0xF0C674
 
 --------------------------------------------------------------------------------
 -- Syntax tokens
@@ -108,6 +120,23 @@ menuChrome theme = accentColor (lerpColor (themeWindow theme) (styleFg (themePan
 paneChrome :: Theme -> Theme
 paneChrome theme = accentColor (themeMuted theme) theme
 
+-- | Floating modal/popup surface with crisp rounding and a calm hairline border.
+modalSurface :: Theme -> Theme
+modalSurface theme = popupStyle (cornerRadius 4 . borderColor (themeSeparator theme)) theme
+
+-- | Physical tab-strip styling matching the tree separator and distinguishing focused vs unfocused split panes.
+tabChrome :: Bool -> Color -> Theme -> Theme
+tabChrome focused surface theme
+  | focused =
+      panelStyle (background surface . borderColor (themeSeparator theme)) theme
+  | otherwise =
+      panelStyle
+        ( background (lerpColor (themeWindow theme) surface 0.45)
+            . foreground (lerpColor (themeMuted theme) (styleFg (themePanel theme)) 0.35)
+            . borderColor (themeSeparator theme)
+        )
+        theme
+
 -- | 1 px outer border separating the frameless window from the desktop.
 windowEdge :: Theme -> Color
 windowEdge theme = lerpColor (themeSeparator theme) (styleFg (themePanel theme)) 0.25
@@ -135,12 +164,12 @@ treeColors theme =
     , tcName = styleFg surface
     , tcMuted = themeMuted theme
     , tcCurrent = colCaret
-    , tcSpine = lerpColor (themeWindow theme) (themeSeparator theme) 0.8
-    , tcHover = lerpColor (themeWindow theme) (styleHoverBg surface) 0.45
-    , tcPicked = lerpColor (themeSeparator theme) (styleFg surface) 0.1
-    , tcPickedAway = styleHoverBg surface
-    , tcThumb = lerpColor (themeWindow theme) (styleFg surface) 0.3
-    , tcThumbHot = lerpColor (themeWindow theme) (styleFg surface) 0.42
+    , tcSpine = lerpColor (themeWindow theme) (themeSeparator theme) 0.55
+    , tcHover = lerpColor (themeWindow theme) (styleHoverBg surface) 0.38
+    , tcPicked = lerpColor (themeWindow theme) (themeLink theme) 0.22
+    , tcPickedAway = lerpColor (themeWindow theme) (styleHoverBg surface) 0.52
+    , tcThumb = colThumb
+    , tcThumbHot = colThumbHot
     }
   where
     surface = themePanel theme

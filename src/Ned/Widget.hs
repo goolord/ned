@@ -18,6 +18,7 @@ module Ned.Widget
   , markOp
 
     -- * Icons
+  , chevronOps
   , folderIcon
   , fileIcon
   ) where
@@ -86,22 +87,34 @@ rowPad, rowIcon, rowMark, rounding :: Float
 rowPad = 8
 rowIcon = 18
 rowMark = 3
-rounding = 3
+rounding = 4
 
 rowBand :: Rect -> Color -> DrawOp
-rowBand (Rect x y w h) = FillRoundedRect (Rect (x + rowMark + 2) (y + 1) (max 0 (w - rowMark - 4)) (h - 2)) rounding
+rowBand (Rect x y w h) = FillRoundedRect (Rect (x + 6) (y + 1) (max 0 (w - 12)) (h - 2)) rounding
 
 markOp :: Rect -> Color -> DrawOp
-markOp (Rect x y _ h) = FillRect (Rect x (y + 1) rowMark (h - 2))
+markOp (Rect x y _ h) = FillRoundedRect (Rect (x + 2) (y + 4) 2 (max 2 (h - 8))) 1
 
 --------------------------------------------------------------------------------
 -- Icons
 --------------------------------------------------------------------------------
 
+-- | Sleek stroked disclosure chevron for file-tree folders.
+chevronOps :: Float -> Float -> Bool -> Color -> [DrawOp]
+chevronOps cx cy open col
+  | open =
+      [ StrokeLineAA (cx - 3.2) (cy - 1.6) cx (cy + 1.8) 1.35 col
+      , StrokeLineAA cx (cy + 1.8) (cx + 3.2) (cy - 1.6) 1.35 col
+      ]
+  | otherwise =
+      [ StrokeLineAA (cx - 1.6) (cy - 3.2) (cx + 1.8) cy 1.35 col
+      , StrokeLineAA (cx + 1.8) cy (cx - 1.6) (cy + 3.2) 1.35 col
+      ]
+
 folderIcon :: Float -> Float -> Color -> [DrawOp]
 folderIcon ix cy col =
-  [ FillRect (Rect fx (cy - 5) 5 2) col
-  , FillRect (Rect fx (cy - 3) 12 8) col
+  [ FillRoundedRect (Rect fx (cy - 5) 5.5 3) 1 col
+  , FillRoundedRect (Rect fx (cy - 3) 11.5 8) 1.5 col
   ]
   where
     fx = fromIntegral (round ix :: Int) + 2
@@ -109,10 +122,10 @@ folderIcon ix cy col =
 -- | Notched page icon drawn without overpainting so any row backdrop shows through.
 fileIcon :: Float -> Float -> Color -> [DrawOp]
 fileIcon ix cy col =
-  [ FillRect (Rect fx fy 5 4) col
-  , FillRect (Rect fx (fy + 4) 9 8) col
-  , FillTriangle (fx + 5) fy (fx + 9) (fy + 4) (fx + 5) (fy + 4) col
+  [ FillRect (Rect fx fy 5 3.5) col
+  , FillRect (Rect fx (fy + 3.5) 8.5 7.5) col
+  , FillTriangle (fx + 5) fy (fx + 8.5) (fy + 3.5) (fx + 5) (fy + 3.5) col
   ]
   where
     fx = fromIntegral (round ix :: Int) + 4
-    fy = cy - 6
+    fy = cy - 5.5

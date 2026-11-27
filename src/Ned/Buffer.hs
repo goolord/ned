@@ -82,6 +82,7 @@ module Ned.Buffer
     -- * Search
   , Matching (..)
   , matchesIn
+  , countMatches
   , selectsMatch
   , findNext
   , findPrev
@@ -659,3 +660,30 @@ findPrev m needle b =
 
 select :: Text -> Buffer -> Int -> Buffer
 select needle b i = moved b {bufAnchor = i, bufCursor = i + T.length needle}
+
+-- | Count non-overlapping matches up to @limit@ (and the 1-based index of the current selection, if it is a match).
+countMatches :: Int -> Matching -> Text -> Buffer -> (Maybe Int, Int, Bool)
+countMatches limit m needle b
+  | T.null needle || limit <= 0 = (Nothing, 0, False)
+  | otherwise = scan 0 0 0 Nothing
+  where
+    n = T.length needle
+    end = min (size b) (512 * 1024)
+    (selFrom, selTo) = selectionRange b
+    selIsMatch = hasSelection b && selTo - selFrom == n
+    scan !at !minStart !total !active
+      | at + n > end = (active, total, size b > end)
+      | otherwise =
+          let to = min end (at + searchWindowFor n)
+              step !ms !tot !act [] = (ms, tot, act, False)
+              step !ms !tot !act (i : rest)
+                | i < ms = step ms tot act rest
+                | tot >= limit = (ms, tot, act, True)
+                | otherwise =
+                    let nextTot = tot + 1
+                        nextAct = if selIsMatch && i == selFrom then Just nextTot else act
+                     in step (i + n) nextTot nextAct rest
+              (ms', tot', act', hitCap) = step minStart total active (matchesBetween m needle at to b)
+           in if hitCap
+                then (act', tot', True)
+                else if to >= end then (act', tot', size b > end) else scan (to - n + 1) ms' tot' act'

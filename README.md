@@ -2,7 +2,7 @@
 
 A small, fast source code editor built on [nano-rope](https://github.com/goolord/nano-rope) and [nano-ui](https://github.com/goolord/nano-ui), using SDL3.
 
-<img width="2205" height="1523" alt="ned editor" src="https://github.com/user-attachments/assets/63baafff-c79f-4f67-9668-7fcfdfab42cd" />
+<img width="2560" height="1440" alt="ned editor" src="docs/screenshot.png" />
 
 ## Usage
 

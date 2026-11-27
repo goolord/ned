@@ -4,6 +4,7 @@ module Ned.View.Editor
   ) where
 
 import Control.Monad (when)
+import qualified Data.IntMap.Strict as IM
 import Data.Maybe (fromMaybe)
 import Data.Primitive.SmallArray (SmallArray, smallArrayFromList)
 import Data.Text (Text)
@@ -18,15 +19,15 @@ import Ned.Complete (Candidate (..), Completion (..), Source, menuLimit)
 import Ned.Editor
 import Ned.Editor.Geometry
 import Ned.Highlight
-import Ned.Text (cellOfCol, cellsAt, clamp, indentOf)
+import Ned.Text (cellOfCol, cellsAt, clamp, indentOf, tabWidth)
 import Ned.Theme
 import Ned.View.Code
-import Ned.Widget (markOp, rounding, thumbSpan)
+import Ned.Widget (thumbSpan)
 
 -- | Render the editor as four custom widgets (so cursor shape updates per region),
 -- returning its response, updated state, and caret rectangle for popups/IME.
-editorView :: Int -> Bool -> (B.Matching, Text) -> [(Int, Int, Int)] -> Source -> Editor -> NanoUI (Response, Editor, Rect)
-editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
+editorView :: Int -> Bool -> Bool -> (B.Matching, Text) -> [(Int, Int, Int)] -> Source -> Editor -> NanoUI (Response, Editor, Rect)
+editorView textKey activePane wantFocus (matching, marks) diagnostics others ed0 = do
   widGutter <- nextId
   wid <- nextId
   widBar <- nextId
@@ -50,6 +51,7 @@ editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
   let scene =
         EditorScene
           { esKey = textKey
+          , esActivePane = activePane
           , esBuffer = edBuffer ed1
           , esLang = edLang ed1
           , esLexStart = efLexStart fr
@@ -87,6 +89,7 @@ editorView textKey wantFocus (matching, marks) diagnostics others ed0 = do
 
 data EditorScene = EditorScene
   { esKey :: !Int
+  , esActivePane :: !Bool
   , esBuffer :: !Buffer
   , esLang :: !Lang
   , esLexStart :: !LexState
@@ -124,12 +127,31 @@ editorSceneKey which sc =
         LexString t -> (2, 0, t)
         LexGap c -> (3, fromEnum c, T.empty)
    in contentKeyOf $ case which of
-        PartGutter -> [keyPart (1 :: Int), keyPart (B.lineCount buf), keyPart (esScrollY sc), keyPart (esFontSize sc), keyPart (fst (B.cursorPosition buf))]
-        PartBar -> [keyPart (2 :: Int), keyPart (B.lineCount buf), keyPart (esScrollY sc), keyPart (esFontSize sc), keyPart (esThumbHot sc)]
-        PartHBar -> [keyPart (4 :: Int), keyPart (esScrollX sc), keyPart (esFontSize sc), keyPart (B.widestLine buf), keyPart (esThumbXHot sc)]
+        PartGutter ->
+          [ keyPart (1 :: Int)
+          , keyPart (B.lineCount buf)
+          , keyPart (esScrollY sc)
+          , keyPart (esFontSize sc)
+          , keyPart (fst (B.cursorPosition buf))
+          , keyPart (B.hasSelection buf)
+          , keyPart (esActivePane sc)
+          , keyPart (show (esDiagnostics sc))
+          ]
+        PartBar ->
+          [ keyPart (2 :: Int)
+          , keyPart (B.lineCount buf)
+          , keyPart (esScrollY sc)
+          , keyPart (esFontSize sc)
+          , keyPart (esThumbHot sc)
+          , keyPart (fst (B.cursorPosition buf))
+          , keyPart (B.hasSelection buf)
+          , keyPart (esActivePane sc)
+          ]
+        PartHBar -> [keyPart (4 :: Int), keyPart (esScrollX sc), keyPart (esFontSize sc), keyPart (B.lineCount buf), keyPart (B.widestLine buf), keyPart (esThumbXHot sc)]
         PartText ->
           [ keyPart (3 :: Int)
           , keyPart (esKey sc)
+          , keyPart (esActivePane sc)
           , keyPart (B.bufVersion buf)
           , keyPart (B.bufCursor buf)
           , keyPart (B.bufAnchor buf)
@@ -149,13 +171,17 @@ editorSceneKey which sc =
           , keyPart lexTxt
           , keyPart (maybe (-1) cmStart (esMenu sc))
           , keyPart (maybe (-1) cmPicked (esMenu sc))
+          , keyPart (maybe T.empty cmTyped (esMenu sc))
           ]
 
 drawEditor :: Part -> EditorScene -> Rect -> SmallArray DrawOp
 drawEditor which sc own@(Rect ox oy ow oh) =
   smallArrayFromList $
     case which of
-      PartGutter -> FillRect own colGutter : gutterCurrent ++ numbers
+      PartGutter ->
+        FillRect own colGutter
+          : FillRect (Rect (ox + ow - 1) oy 1 oh) colGutterRule
+          : gutterCurrent ++ gutterDiagnostics ++ numbers
       PartText ->
         FillRect own colBackground
           : concat
@@ -168,14 +194,14 @@ drawEditor which sc own@(Rect ox oy ow oh) =
             ]
       PartBar ->
         FillRect own colBackground
-          : FillRect own colTrack
-          : [ FillRoundedRect (Rect (ox + 3) (y + thumbTop + 2) (scrollBarW - 6) (thumbH - 4)) rounding (if esThumbHot sc then colThumbHot else colThumb)
-            | maxScrollY g rect buf > 0
-            ]
+          : barCurrent
+            ++ [ FillRoundedRect (Rect (ox + 3) (y + thumbTop + 2) (scrollBarW - 6) (max 12 (thumbH - 4))) 3 (if esThumbHot sc then colThumbHot else colThumb)
+               | maxScrollY g rect buf > 0
+               ]
       PartHBar ->
         FillRect own colBackground
-          : FillRect own colTrack
-          : [ FillRoundedRect (Rect (x + thumbLeft + 2) (oy + 3) (thumbW - 4) (scrollBarH - 6)) rounding (if esThumbXHot sc then colThumbHot else colThumb)
+          : FillRect (Rect (ox + gGutterW g - 1) oy 1 oh) colGutterRule
+          : [ FillRoundedRect (Rect (x + thumbLeft + 2) (oy + 3) (max 12 (thumbW - 4)) (scrollBarH - 6)) 3 (if esThumbXHot sc then colThumbHot else colThumb)
             | maxScrollX g rect buf > 0
             ]
   where
@@ -225,7 +251,7 @@ drawEditor which sc own@(Rect ox oy ow oh) =
       let ln = rowLine vr
           start = B.lineStart buf ln
           len = B.lineLength buf ln
-          current = [FillRect (Rect x (lineY ln) w lineH) colCurrentLine | ln == caretLine && selFrom == selTo]
+          current = [FillRect (Rect x (lineY ln) w lineH) colCurrentLine | esActivePane sc && ln == caretLine && selFrom == selTo]
           selection
             | selFrom == selTo || selTo <= start || selFrom > start + len = []
             | otherwise =
@@ -247,16 +273,14 @@ drawEditor which sc own@(Rect ox oy ow oh) =
 
     indentation vr
       | rowLong vr = []
-      | otherwise = marks 0 (T.unpack (indentOf (rowText vr)))
-      where
-        midY = lineY (rowLine vr) + fromIntegral (round (lineH / 2) :: Int)
-        marks _ [] = []
-        marks !cell (c : cs)
-          | cell > lastCell = []
-          | c == ' ' = [FillRect (Rect (cellX cell + cellW / 2 - 1) (midY - 1) 2 2) colWhitespace | cell >= firstCell] ++ marks (cell + 1) cs
-          | otherwise =
-              let next = cell + cellsAt cell '\t'
-               in [FillRect (Rect (cellX cell + 2) midY (fromIntegral (next - cell) * cellW - 4) 1) colWhitespace | next > firstCell] ++ marks next cs
+      | otherwise =
+          let lead = T.foldl' (\acc c -> acc + cellsAt acc c) 0 (indentOf (rowText vr))
+              ly = lineY (rowLine vr)
+           in [ FillRect (Rect (fromIntegral (round (cellX c) :: Int)) ly 1 lineH) colIndentGuide
+              | lead >= 2
+              , c <- [0, tabWidth .. min lastCell (lead - 1)]
+              , c >= firstCell
+              ]
 
     underlines vr =
       [ FillRect (Rect (cellX c0) (lineY ln + lineH - 2) (fromIntegral (max 1 (c1 - c0)) * cellW) 2) (colDiagnostic sev)
@@ -276,11 +300,25 @@ drawEditor which sc own@(Rect ox oy ow oh) =
       | otherwise = codeOps textGrid (lineY (rowLine vr)) (rowText vr) (rowSpans vr)
 
     gutterCurrent =
-      [ FillRect (Rect ox (lineY caretLine) ow lineH) colCurrentLine
-      | selFrom == selTo, caretLine >= firstLine, caretLine <= lastLine
+      [ FillRect (Rect ox (lineY caretLine) (ow - 1) lineH) colCurrentLine
+      | esActivePane sc, selFrom == selTo, caretLine >= firstLine, caretLine <= lastLine
       ]
 
-    numbers = [lineNumber textGrid (x + gGutterW g) (lineY ln) (ln == caretLine) ln | ln <- [firstLine .. lastLine]]
+    barCurrent =
+      [ FillRect (Rect ox (lineY caretLine) ow lineH) colCurrentLine
+      | esActivePane sc, selFrom == selTo, caretLine >= firstLine, caretLine <= lastLine
+      ]
+
+    diagByLine =
+      IM.fromListWith min [(B.lineOf buf i, sev) | (i, _, sev) <- esDiagnostics sc]
+
+    gutterDiagnostics =
+      [ FillRoundedRect (Rect (ox + 1) (lineY ln + 2) 2 (max 2 (lineH - 4))) 1 (colDiagnostic sev)
+      | ln <- [firstLine .. lastLine]
+      , Just sev <- [IM.lookup ln diagByLine]
+      ]
+
+    numbers = [lineNumber textGrid (x + gGutterW g) (lineY ln) (esActivePane sc && ln == caretLine) ln | ln <- [firstLine .. lastLine]]
 
     (blockLine, blockCol) = case esBlock sc of
       Nothing -> (caretLine, caretCol)
@@ -306,7 +344,8 @@ drawEditor which sc own@(Rect ox oy ow oh) =
         ]
 
     menuOps m =
-      FillRect menuRect colMenu
+      FillRect (Rect (px + 2) (py + 2) panelW panelH) colMenuShadow
+        : FillRect menuRect colMenu
         : StrokeRoundedRect menuRect 0 1 colMenuEdge
         : concat (zipWith menuRow [0 ..] [firstRow .. firstRow + showing - 1])
         ++ menuThumb
@@ -327,15 +366,21 @@ drawEditor which sc own@(Rect ox oy ow oh) =
         py = if under + panelH > oy + oh && lineY sLine - panelH >= oy then lineY sLine - panelH else under
         menuRect = Rect px py panelW panelH
         rowY k = py + 1 + fromIntegral (k :: Int) * lineH
+        prefixLen = T.length (cmTyped m)
+        boldFont = TextFont (esFontSize sc) FontMono WeightSemiBold FontStyleNormal DecorationNone False
         menuRow k i =
           let c = shown V.! i
               picked = i == cmPicked m
+              wordTxt = T.take wordCells (candWord c)
+              (pre, rest) = T.splitAt (min prefixLen (T.length wordTxt)) wordTxt
+              wordX = px + 1 + cellW
+              noteTxt = T.take noteCells (candNote c)
+              noteX = px + panelW - 1 - fromIntegral (T.length noteTxt + 1) * cellW
            in [FillRect (Rect (px + 1) (rowY k) (panelW - 2) lineH) colMenuPicked | picked]
-                ++ [markOp (Rect (px + 1) (rowY k) 0 lineH) colCaret | picked]
-                ++ [DrawTextStyled (px + 1 + cellW) (rowY k) font (T.take wordCells (candWord c)) (tokenColor TokPlain)]
-                ++ [ DrawTextStyled (px + 1 + fromIntegral (wordCells + 3) * cellW) (rowY k) font (T.take noteCells (candNote c)) colGutterText
-                   | not (T.null (candNote c))
-                   ]
+                ++ [FillRect (Rect (px + 1) (rowY k) 2 lineH) colCaret | picked]
+                ++ [DrawTextStyled wordX (rowY k) boldFont pre colMenuMatch | not (T.null pre)]
+                ++ [DrawTextStyled (wordX + fromIntegral (T.length pre) * cellW) (rowY k) font rest (tokenColor TokPlain) | not (T.null rest)]
+                ++ [DrawTextStyled noteX (rowY k) font noteTxt colGutterText | not (T.null noteTxt)]
         menuThumb
           | total <= showing = []
           | otherwise =

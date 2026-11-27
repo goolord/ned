@@ -26,9 +26,11 @@ fileTreePanel ::
   NanoUI (Response, FileTree, Maybe FilePath, [Request])
 fileTreePanel header vim wantFocus current ft0 =
   columnWith (tight . gap 0 . fillW . fillH) $ do
-    -- Apply padXY after tight so tight does not clear the header padding.
-    header (padXY treeHeaderPad 6 . tight . fillW . gap 4 . itemsCenter) $
-      labelWith (fillW . singleLine . ellipsisEnd . tight . fontSemiBold) (rootName ft0)
+    -- Fixed 33 px height puts the tree header separator at y=65, flush with the 34 px TabContained bottom rule.
+    header (padXY 12 0 . tight . fillW . fixedH 33 . gap 6 . itemsCenter) $ do
+      theme <- uiTheme
+      when wantFocus $ box (fixedWH 2 14) (themeLink theme)
+      labelWith (fillW . singleLine . ellipsisEnd . tight . fontSemiBold . fontSizeScale 0.92) (rootName ft0)
     separator
     treeRows vim wantFocus current ft0
 
@@ -131,12 +133,7 @@ drawTree cdc sc rect@(Rect x y w h) =
           cy = ry + lineH / 2
           chevron
             | not (rowDir r) = []
-            | otherwise =
-                let cx = x + indent + treeChevron / 2
-                 in [ if rowOpen r
-                        then FillTriangle (cx - 5) (cy - 2.5) (cx + 5) (cy - 2.5) cx (cy + 3.5) (tcMuted tc)
-                        else FillTriangle (cx - 2.5) (cy - 5) (cx - 2.5) (cy + 5) (cx + 3.5) cy (tcMuted tc)
-                    ]
+            | otherwise = chevronOps (x + indent + treeChevron / 2) cy (rowOpen r) (tcMuted tc)
           icon
             | rowDir r = folderIcon (x + indent + treeChevron) cy (if rowOpen r then tcName tc else tcMuted tc)
             | otherwise = fileIcon (x + indent + treeChevron) cy (languageTint theme (rowPath r))

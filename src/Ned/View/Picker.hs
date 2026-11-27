@@ -89,7 +89,7 @@ prompt size h pk = do
       clearButton = buttonConfigured defaultButtonConfig {bcLayout = tight . fixedWH 20 20, bcAdornments = A.leading (A.iconSized 12 clearIcon)} ""
       clear = whenM (styled quiet clearButton) (liftIO (writeIORef cleared True))
   (resp, typed) <-
-    styled bare . withValue (pkTyped pk) $
+    styled modalInputStyle . withValue (pkTyped pk) $
       textInputConfigured'
         defaultTextInputConfig
           { ticPlaceholder = srcPrompt (pkSource pk)
@@ -102,15 +102,6 @@ prompt size h pk = do
   wasCleared <- liftIO (readIORef cleared)
   pure (resp, if wasCleared then "" else typed)
   where
-    bare t =
-      inputStyle
-        ( borderWidth 0
-            . cornerRadius 0
-            . background (themeWindow t)
-            . hoverBackground (themeWindow t)
-            . pressBackground (themeWindow t)
-        )
-        t
     counted
       | srcLive (pkSource pk) = showT (hitCount pk) <> pending
       | otherwise = showT (hitCount pk) <> "/" <> showT (pkTaken pk) <> pending

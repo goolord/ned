@@ -17,8 +17,10 @@ module Ned.App.Commands
   , openDialog
   , openDirectoryDialog
   , openFile
+  , openSettingsFile
   , openDirectory
   , openHere
+  , removeWorkspaceHistory
   , closeTab
   , showTab
   , stepTab
@@ -33,6 +35,7 @@ module Ned.App.Commands
   , chordNew
   , chordOpen
   , chordOpenDir
+  , chordOpenWorkspace
   , chordFindFile
   , chordSave
   , chordSaveAs
@@ -70,6 +73,7 @@ module Ned.App.Commands
   , fontFor
   , toggleTree
   , openCommandPalette
+  , openWorkspaceModal
   , toggleMarkdownPreview
   , moveMarkdownPreviewIntoTabs
   , PaletteCommand (..)
@@ -109,9 +113,10 @@ import NanoUI.Markdown (parseMarkdown)
 import qualified NanoUI.Shortcut as K
 import NanoUI.Widgets.PaneGrid (PaneGridDrop, commitPaneDrop)
 import Ned.App.State
+import Ned.App.Workspace (buildWorkspaceEntries, initialWorkspaceState, saveWorkspaceHistory)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
-import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), Reading, settingsFor)
+import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), Reading, configPath, settingsFor)
 import Ned.Editor
 import qualified Ned.Editor.Vim as V
 import Ned.File
@@ -121,7 +126,7 @@ import Ned.Highlight (LexState (..), langName, languageFor)
 import qualified Ned.Lsp as Lsp
 import qualified Ned.Picker as P
 import Ned.Text (showT)
-import System.Directory (getHomeDirectory, makeAbsolute)
+import System.Directory (doesDirectoryExist, getHomeDirectory, makeAbsolute)
 import System.Exit (exitSuccess)
 import System.FilePath (addTrailingPathSeparator, takeDirectory, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
@@ -201,8 +206,20 @@ openDirectoryDialog ref = do
 openFile :: IORef App -> Maybe Int -> FilePath -> NanoUI ()
 openFile ref = openIn ref InNewTab
 
+openSettingsFile :: IORef App -> NanoUI ()
+openSettingsFile ref = liftIO $ do
+  app <- readIORef ref
+  path <- maybe configPath pure (appConfigPath app)
+  openSettingsFilePath path app >>= writeIORef ref
+
 openDirectory :: IORef App -> FilePath -> NanoUI ()
-openDirectory ref path = liftIO (readIORef ref >>= openDirectoryPath path >>= writeIORef ref)
+openDirectory ref path = liftIO (readIORef ref >>= openDirectoryPath path >>= persistHistory ref)
+
+removeWorkspaceHistory :: IORef App -> FilePath -> NanoUI ()
+removeWorkspaceHistory ref path = liftIO (readIORef ref >>= persistHistory ref . removeWorkspaceFromHistory path)
+
+persistHistory :: IORef App -> App -> IO ()
+persistHistory ref a = writeIORef ref a >> for_ (appWorkspaceHistoryPath a) (`saveWorkspaceHistory` appWorkspaceHistory a)
 
 openIn :: IORef App -> Placement -> Maybe Int -> FilePath -> NanoUI ()
 openIn ref placement line path = liftIO (readIORef ref >>= openPath placement line path >>= writeIORef ref)
@@ -295,10 +312,11 @@ saveFront ref path = do
 -- Shortcuts
 --------------------------------------------------------------------------------
 
-chordNew, chordOpen, chordOpenDir, chordFindFile, chordSave, chordSaveAs, chordQuit :: K.Shortcut
+chordNew, chordOpen, chordOpenDir, chordOpenWorkspace, chordFindFile, chordSave, chordSaveAs, chordQuit :: K.Shortcut
 chordNew = K.ctrl <> K.key 'n'
 chordOpen = K.ctrl <> K.key 'o'
 chordOpenDir = K.ctrl <> K.shift <> K.key 'o'
+chordOpenWorkspace = K.ctrl <> K.shift <> K.key 'w'
 chordFindFile = K.ctrl <> K.key 'p'
 chordSave = K.ctrl <> K.key 's'
 chordSaveAs = K.ctrl <> K.shift <> K.key 's'
@@ -434,7 +452,15 @@ toggleTree :: IORef App -> NanoUI ()
 toggleTree ref = modifyApp ref $ \a -> a {appTreeShown = not (appTreeShown a), appTreeFocus = False}
 
 openCommandPalette :: IORef App -> NanoUI ()
-openCommandPalette ref = modifyApp ref (\a -> a {appCommandPalette = Just (PaletteState "" 0)})
+openCommandPalette ref = modifyApp ref (\a -> a {appCommandPalette = Just (PaletteState "" 0), appWorkspaceModal = Nothing})
+
+openWorkspaceModal :: IORef App -> NanoUI ()
+openWorkspaceModal ref = do
+  app <- readApp ref
+  entries <- liftIO $ do
+    home <- either (\(_ :: SomeException) -> "") id <$> try getHomeDirectory
+    buildWorkspaceEntries home (FT.ftRoot (appTree app)) (appWorkspaceHistory app) (cfgProjects (appConfig app)) doesDirectoryExist
+  modifyApp ref (\a -> a {appWorkspaceModal = Just (initialWorkspaceState entries), appCommandPalette = Nothing})
 
 data PaletteCommand = PaletteCommand
   { paletteCommandName :: !Text
@@ -447,7 +473,9 @@ commandPaletteCommands ref app =
   concat
     [ [ cmd "New File" "Ctrl+N" (newFile ref)
       , cmd "Open File..." "Ctrl+O" (openDialog ref)
+      , cmd "Open Workspace..." "Ctrl+Shift+W" (openWorkspaceModal ref)
       , cmd "Open Directory..." "Ctrl+Shift+O" (openDirectoryDialog ref)
+      , cmd "Open Settings File" "" (openSettingsFile ref)
       , cmd "Find File..." "Ctrl+P" (openPicker ref P.fileSource)
       , cmd "Save" "Ctrl+S" (save ref False)
       , cmd "Save As..." "Ctrl+Shift+S" (save ref True)
@@ -653,6 +681,7 @@ vimRequest :: IORef App -> V.Request -> NanoUI ()
 vimRequest ref = \case
   V.FindFile -> openPicker ref P.fileSource
   V.Grep -> openPicker ref P.grepSource
+  V.OpenWorkspace -> openWorkspaceModal ref
   V.ToggleTree -> toggleTree ref
   V.FindBar -> do
     modifyApp ref (\a -> a {appFindMatching = (appFindMatching a) {B.matchWord = False}})

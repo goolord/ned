@@ -31,6 +31,8 @@ module Ned.Theme
   , menuChrome
   , paneChrome
   , modalSurface
+  , modalInputStyle
+  , ghostButtonStyle
   , tabChrome
   , windowEdge
   , closeRed
@@ -123,6 +125,24 @@ paneChrome theme = accentColor (themeMuted theme) theme
 -- | Floating modal/popup surface with crisp rounding and a calm hairline border.
 modalSurface :: Theme -> Theme
 modalSurface theme = popupStyle (cornerRadius 4 . borderColor (themeSeparator theme)) theme
+
+-- | Borderless search prompt style shared by modal overlays.
+modalInputStyle :: Theme -> Theme
+modalInputStyle theme =
+  inputStyle
+    ( borderWidth 0
+        . cornerRadius 0
+        . background bg
+        . hoverBackground bg
+        . pressBackground bg
+    )
+    theme
+  where
+    bg = themeWindow theme
+
+-- | Subtle rounded icon-button style with an explicit foreground tint.
+ghostButtonStyle :: Color -> Theme -> Theme
+ghostButtonStyle fg theme = subtle (buttonStyle (cornerRadius 4 . foreground fg) theme)
 
 -- | Physical tab-strip styling matching the tree separator and distinguishing focused vs unfocused split panes.
 tabChrome :: Bool -> Color -> Theme -> Theme

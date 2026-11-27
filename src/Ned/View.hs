@@ -42,6 +42,7 @@ import Ned.App.Commands
 import Ned.App.Frame
 import Ned.App.State
 import qualified Ned.App.State as S
+import Ned.App.Workspace (WorkspaceAction (..))
 import qualified Ned.Buffer as B
 import Ned.Complete.Tags (Tags, noTags, watchTags)
 import Ned.Config (Config (..), watchConfig)
@@ -57,6 +58,7 @@ import Ned.View.CommandPalette (commandPaletteOverlay)
 import Ned.View.Editor (editorView)
 import Ned.View.Picker (pickerOverlay)
 import Ned.View.Tree (fileTreePanel)
+import Ned.View.Workspace (workspaceOverlay)
 import Text.Printf (printf)
 
 --------------------------------------------------------------------------------
@@ -110,6 +112,14 @@ appView ref = do
   modifyApp ref (\a -> a {appCommandPalette = palette})
   for_ chosenCommand paletteCommandAction
 
+  appWs <- readApp ref
+  (workspaceModal, wsAction) <- workspaceOverlay (appWorkspaceModal appWs)
+  modifyApp ref (\a -> a {appWorkspaceModal = workspaceModal})
+  for_ wsAction $ \case
+    WorkspaceOpen path -> openDirectory ref path
+    WorkspaceBrowse -> openDirectoryDialog ref
+    WorkspaceRemove path -> removeWorkspaceHistory ref path
+
   app3 <- readApp ref
   syncTitle ref app3
   unsavedModal ref app3
@@ -119,7 +129,7 @@ appView ref = do
 
 treePane :: IORef App -> App -> Bool -> IORef (Maybe Response) -> PaneGridCtx -> NanoUI PaneView
 treePane ref app1 unblocked respRef pctx = do
-  (resp, ft, opened, asked) <-
+  (resp, ft, opened, asked, switchWorkspace) <-
     fileTreePanel
       (paneDragHandle pctx)
       (isJust (edVim (appEditor app1)))
@@ -135,6 +145,7 @@ treePane ref app1 unblocked respRef pctx = do
       , appTreeFocus = appTreeFocus a || ftPressed ft
       , appBarFocus = appBarFocus a && not (ftPressed ft)
       }
+  when switchWorkspace (openWorkspaceModal ref)
   shifted <- modShift . inputModifiers <$> askInput
   for_ opened $ \path -> do
     modifyApp ref (\a -> a {appTreeFocus = False})

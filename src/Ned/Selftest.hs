@@ -22,10 +22,11 @@ import NanoUI.Testing (cursorKindIs, needsRedraw, newPixelContext, uiCursorKind)
 import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
 import Ned.App
-import Ned.App.State (Bar (..), Doc (..), Tip (..), WindowLayout (..), activeDoc, appDocs, closeDoc, docName, everyEditor, hoverAt, paneDocs, selectDoc)
+import Ned.App.State (Bar (..), Doc (..), Tip (..), WindowLayout (..), activeDoc, appDocs, closeDoc, docName, everyEditor, hoverAt, openDirectoryPath, paneDocs, selectDoc)
+import Ned.App.Workspace (WorkspaceState (..))
 import qualified Ned.Buffer as B
 import Ned.Complete (Candidate (..), Completion (..))
-import Ned.Config (Config (..), FileSettings (..), defaultConfig)
+import Ned.Config (Config (..), FileSettings (..), Project (..), defaultConfig)
 import Ned.Editor (Editor (..), cellWidth, defaultFontSize)
 import Ned.Editor.Vim (Mode (..), Vim (..), newVim)
 import qualified Ned.FileTree as FT
@@ -393,6 +394,38 @@ selftestIn dir mfile say = do
     FT.ftScroll <$> treeNow >>= \s -> assert (s > 0) ("wheel left tree scroll at " <> show s)
     shot "10-tree-scrolled.bmp"
 
+    -- Workspace / directory history modal ------------------------------------
+    wsAlpha <- makeAbsolute (dir </> "ws-alpha")
+    wsBeta <- makeAbsolute (dir </> "ws-beta")
+    wsProject <- makeAbsolute (dir </> "ws-project")
+    wsMissing <- makeAbsolute (dir </> "ws-missing")
+    createDirectoryIfMissing True wsAlpha
+    createDirectoryIfMissing True wsBeta
+    createDirectoryIfMissing True wsProject
+    cfgBeforeWs <- appConfig <$> getApp
+    modApp (\a -> a {appConfig = cfgBeforeWs {cfgProjects = [Project "demo-project" wsProject (cfgFiles cfgBeforeWs)]}, appWorkspaceHistory = [wsMissing]})
+    getApp >>= openDirectoryPath wsAlpha >>= openDirectoryPath wsBeta >>= openDirectoryPath treeDir >>= writeIORef ref
+    idle
+    chordWith ctrlShiftM 'w'
+    appWorkspaceModal <$> getApp >>= \case
+      Just st -> assertEq "workspace modal defaults to previous workspace" 1 (wsCursor st)
+      Nothing -> fail "selftest: Ctrl+Shift+W did not open workspace modal"
+    shot "10b-workspace-modal.bmp"
+    key plain KeyEnter >> idle
+    appWorkspaceModal <$> getApp >>= \m -> assert (isNothing m) "Enter did not close workspace modal"
+    FT.ftRoot <$> treeNow >>= \r -> assert (equalFilePath r wsBeta) ("Enter in workspace modal opened " <> show r)
+    chordWith ctrlShiftM 'w'
+    typed "tree" >> idle
+    key plain KeyEnter >> idle
+    FT.ftRoot <$> treeNow >>= \r -> assert (equalFilePath r treeDir) ("Filtered workspace open landed on " <> show r)
+    chordWith ctrlShiftM 'w'
+    typed "no-matching-workspace-xyz" >> idle
+    key plain KeyEnter >> idle
+    appWorkspaceModal <$> getApp >>= \m -> assert (isJust m) "Enter closed an empty workspace search"
+    key plain KeyEscape >> idle
+    appWorkspaceModal <$> getApp >>= \m -> assert (isNothing m) "Escape did not close workspace modal"
+    modApp (\a -> a {appConfig = cfgBeforeWs}) >> idle
+
     -- Fuzzy file picker ------------------------------------------------------
     chord 'p'
     let pickerNow = appPicker <$> getApp
@@ -673,6 +706,10 @@ selftestIn dir mfile say = do
           Nothing -> fail ("selftest: " <> what <> " did not open")
     typed " ff" >> idle >> expectPickerUp "finder from tree" >> key plain KeyEscape
     typed " fg" >> idle >> expectPickerUp "grep from tree" >> key plain KeyEscape
+    typed " fw" >> idle
+    appWorkspaceModal <$> getApp >>= \m -> assert (isJust m) "SPC f w from tree did not open workspace modal"
+    key plain KeyEscape >> idle
+    appWorkspaceModal <$> getApp >>= \m -> assert (isNothing m) "Escape did not close workspace modal after SPC f w"
     typed " d" >> idle
     appTreeShown <$> getApp >>= \s -> assert (not s) "SPC d did not hide tree"
     chord 'b'
@@ -822,6 +859,12 @@ selftestIn dir mfile say = do
     writeFile cfgFile "{ bufferFontSize = 30 }"
     awaitReading 2
     edFontSize . appEditor <$> getApp >>= assertEq "invalid config kept previous font size" 20
+    treeRootBeforeCfg <- FT.ftRoot . appTree <$> getApp
+    chordWith ctrlShiftM 'p' >> typed "open settings file" >> key plain KeyEnter >> idle
+    openedCfgPath <- appPath <$> getApp
+    assert (maybe False (equalFilePath cfgFile) openedCfgPath) ("Open Settings File opened " <> show openedCfgPath)
+    FT.ftRoot . appTree <$> getApp >>= \r -> assert (equalFilePath r treeRootBeforeCfg) "Open Settings File changed file tree root"
+    modApp (\a -> closeDoc (appDocKey a) a)
     modApp (\a -> a {appConfigPath = Nothing}) >> idle
 
     -- Outer pane grid drag & layout persistence ------------------------------

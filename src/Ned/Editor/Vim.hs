@@ -57,6 +57,7 @@ data Vim = Vim
 data Request
   = FindFile
   | Grep
+  | OpenWorkspace
   | ToggleTree
   | FindBar
   | FindAgain !Bool
@@ -104,6 +105,7 @@ leaderKeys :: [(String, Request)]
 leaderKeys =
   [ ("ff", FindFile)
   , ("fg", Grep)
+  , ("fw", OpenWorkspace)
   , ("d", ToggleTree)
   ]
 

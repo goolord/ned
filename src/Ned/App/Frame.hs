@@ -20,11 +20,13 @@ import NanoUI.Input (inputKeysElem)
 import qualified NanoUI.Shortcut as K
 import Ned.App.Commands
 import Ned.App.State
+import Ned.App.Workspace (WorkspaceState)
 import qualified Ned.Buffer as B
 import Ned.Editor
 import qualified Ned.FileTree as FT
 import Ned.Highlight (langName)
 import Ned.Picker (fileSource, grepSource, pickerSig)
+import System.Directory (doesDirectoryExist)
 
 pollDialogs :: IORef App -> App -> NanoUI ()
 pollDialogs ref app = do
@@ -37,7 +39,8 @@ pollDialogs ref app = do
   for_ (appOpenDlg app) $ \did -> pollDialog did (\a -> a {appOpenDlg = Nothing}) (openFile ref Nothing)
   for_ (appOpenDirDlg app) $ \did -> pollDialog did (\a -> a {appOpenDirDlg = Nothing}) (openDirectory ref)
   for_ (appSaveDlg app) $ \(did, key) -> pollDialog did (\a -> a {appSaveDlg = Nothing}) (savePicked ref key)
-  for_ [T.unpack (dropEventData d) | d <- toList (inputDrops inp), dropEventType d == DropFile] (openFile ref Nothing)
+  for_ [T.unpack (dropEventData d) | d <- toList (inputDrops inp), dropEventType d == DropFile] $ \p ->
+    liftIO (doesDirectoryExist p) >>= \isDir -> if isDir then openDirectory ref p else openFile ref Nothing p
 
 appChords :: IORef App -> App -> NanoUI ()
 appChords ref app = do
@@ -70,6 +73,7 @@ appBindings ref =
   , (chordSaveAs, save ref True)
   , (chordOpen, openDialog ref)
   , (chordOpenDir, openDirectoryDialog ref)
+  , (chordOpenWorkspace, openWorkspaceModal ref)
   , (chordNew, newFile ref)
   , (chordQuit, guarded ref PendingQuit)
   , (chordCloseTab, readApp ref >>= closeTab ref . appDocKey)
@@ -99,7 +103,7 @@ syncTitle ref app =
         setWindowTitle t
 
 -- | Snapshot of chrome-visible state used to trigger a follow-up frame after in-frame IORef mutations.
-chromeSig :: App -> (Text, Bool, Bool, Bool, Bool, Maybe PaletteState, Text, (Bool, Bool, Int), [Word64], (Int, Int, [(Int, Bool)], (Int, Maybe FilePath)))
+chromeSig :: App -> (Text, Bool, Bool, Bool, Bool, Maybe PaletteState, Maybe WorkspaceState, Text, (Bool, Bool, Int), [Word64], (Int, Int, [(Int, Bool)], (Int, Maybe FilePath)))
 chromeSig a =
   ( appOpenMenu a
   , appBar a == BarNone
@@ -107,6 +111,7 @@ chromeSig a =
   , isJust (appPending a)
   , appMarkdownPreview a
   , appCommandPalette a
+  , appWorkspaceModal a
   , appStatus a
   , (appTreeShown a, appTreeFocus a, FT.ftVersion (appTree a))
   , map paneKey (appPanes a)

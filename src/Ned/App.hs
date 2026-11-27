@@ -16,8 +16,11 @@ import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import Ned.App.Commands (fontFor)
 import Ned.App.Layout
 import Ned.App.State
+import Ned.App.Workspace (loadWorkspaceHistory, recordWorkspacePath, saveWorkspaceHistory, workspaceHistoryPath)
 import Ned.Config
+import qualified Ned.FileTree as FT
 import Ned.View (appView, blankView, tracedView)
+import System.Directory (doesDirectoryExist)
 import System.Environment (lookupEnv)
 import System.IO (hPutStrLn, stderr)
 
@@ -27,11 +30,19 @@ runNed paths = do
   (cfg, problem) <- either (\e -> (defaultConfig, Just e)) id <$> readConfig path
   mapM_ (hPutStrLn stderr) problem
   layout <- layoutPath
-  fresh <- loadLayout layout =<< newApp cfg
-  opened <- foldM (\app file -> openPath InNewTab Nothing file app) fresh paths
+  historyFile <- workspaceHistoryPath
+  saved <- loadWorkspaceHistory historyFile
+  base <- (\a -> a {appWorkspaceHistory = saved}) <$> (loadLayout layout =<< newApp cfg)
+  let openArg app p =
+        doesDirectoryExist p >>= \isDir ->
+          if isDir then openDirectoryPath p app else openPath InNewTab Nothing p app
+  opened0 <- foldM openArg base paths
+  let opened = opened0 {appWorkspaceHistory = recordWorkspacePath (FT.ftRoot (appTree opened0)) (appWorkspaceHistory opened0)}
+  saveWorkspaceHistory historyFile (appWorkspaceHistory opened)
   let app0 =
         (maybe opened (const opened {appStatus = "Some settings in " <> T.pack path <> " were not used; see the terminal"}) problem)
           { appConfigPath = Just path
+          , appWorkspaceHistoryPath = Just historyFile
           }
   ref <- newIORef app0
   -- Diagnostic env vars: NED_TRACE=<file> logs frame timings; NED_BLANK renders a single label.

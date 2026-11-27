@@ -6,7 +6,6 @@ module Ned.View.CommandPalette
 import Control.Applicative ((<|>))
 import Control.Monad (forM, unless)
 import Data.ByteString (ByteString)
-import Data.Char (isAlphaNum)
 import Data.Foldable (asum)
 import Data.IORef (IORef)
 import Data.List (sortOn)
@@ -18,8 +17,8 @@ import qualified NanoUI.Adornment as A
 import NanoUI.Input (foldInputKeys)
 import Ned.App.Commands
 import Ned.App.State
-import Ned.Text (clamp, showT)
-import Ned.Theme (modalSurface)
+import Ned.Text (clamp, fuzzyScore, showT)
+import Ned.Theme (modalInputStyle, modalSurface)
 
 commandPaletteOverlay :: IORef App -> App -> Maybe PaletteState -> NanoUI (Maybe PaletteState, Maybe PaletteCommand)
 commandPaletteOverlay ref app openState = do
@@ -45,23 +44,14 @@ commandPaletteOverlay ref app openState = do
 
 paletteBody :: Float -> Float -> Float -> Int -> [PaletteCommand] -> PaletteState -> NanoUI (Maybe PaletteState, Maybe PaletteCommand)
 paletteBody size promptH rowH pageSize commands state = do
-  let searchStyle theme =
-        inputStyle
-          ( borderWidth 0
-              . cornerRadius 0
-              . background (themeWindow theme)
-              . hoverBackground (themeWindow theme)
-              . pressBackground (themeWindow theme)
-          )
-          theme
-      inputConfig =
+  let inputConfig =
         defaultTextInputConfig
           { ticPlaceholder = "Run a command\x2026"
           , ticLayout = fillW . fixedH promptH . fontSize size
           , ticAdornments = A.leading (A.iconSized 13 promptIcon)
           }
   columnWith (tight . gap 0 . fillW . fillH) $ do
-    (inputResp, query) <- styled searchStyle (withValue (paletteQuery state) (textInputConfigured' inputConfig))
+    (inputResp, query) <- styled modalInputStyle (withValue (paletteQuery state) (textInputConfigured' inputConfig))
     holdFocus (respId inputResp)
     separator
     inp <- askInput
@@ -123,26 +113,8 @@ rankCommands :: Text -> [PaletteCommand] -> [PaletteCommand]
 rankCommands query commands
   | T.null (T.strip query) = commands
   | otherwise =
-      map (\(_, _, cmd) -> cmd) . sortOn (\(score, order, _) -> (negate score, order)) $
-        [ (score, order, cmd)
+      map snd . sortOn fst $
+        [ ((negate score, order), cmd)
         | (order, cmd) <- zip [0 :: Int ..] commands
         , Just score <- [fuzzyScore query (paletteCommandName cmd <> " " <> paletteCommandShortcut cmd)]
         ]
-
-fuzzyScore :: Text -> Text -> Maybe Int
-fuzzyScore query candidate
-  | null needle = Just 0
-  | otherwise = walk needle hay 0 Nothing Nothing 0
-  where
-    needle = T.unpack (T.toCaseFold (T.strip query))
-    hay = T.unpack (T.toCaseFold candidate)
-    walk [] _ _ _ _ !score = Just score
-    walk _ [] _ _ _ _ = Nothing
-    walk (wanted : rest) (h : hs) !at prevCh lastMatch !score
-      | wanted == h =
-          let boundary = maybe True (not . isAlphaNum) prevCh
-              consecutive = lastMatch == Just (at - 1)
-              points = (if boundary then 12 else 0) + (if consecutive then 9 else 0) - maybe 0 (at -) lastMatch
-              startBonus = if isNothing lastMatch then max 0 (12 - at) else 0
-           in walk rest hs (at + 1) (Just h) (Just at) (score + points + startBonus)
-      | otherwise = walk (wanted : rest) hs (at + 1) (Just h) lastMatch score

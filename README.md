@@ -16,7 +16,8 @@ cabal run ned -- path/to/file.hs [more files...]
 - Tabs and a resizable file tree (Shift+click opens a file in a new tab).
   Tabs drag: between two tabs to reorder them, onto another pane to move it
   there, or against an edge of a pane to split the row and open it there.
-- Drag-and-drop file opening.
+- Drag-and-drop file and directory opening.
+- Workspace switcher and recent directory history (`Ctrl+Shift+W`), combining recently opened folders with configured `projects`.
 - Fuzzy file finder with live preview, powered by fzf's matching algorithm.
 - Searchable command palette, opened with `Ctrl+Shift+P`.
 - Live Markdown preview beside the source. `Ctrl+Shift+M` toggles it, links open with the system's default handler, and rendered text can be selected and copied.
@@ -57,7 +58,7 @@ Keep `C:\msys64\ucrt64\bin` on your `PATH` when running `ned.exe`.
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+S` / `Ctrl+Shift+S` | New tab / open / open directory / save / save as |
+| `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+Shift+W` / `Ctrl+S` / `Ctrl+Shift+S` | New tab / open / open directory / open workspace / save / save as |
 | `Ctrl+W`, middle click | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
@@ -90,7 +91,7 @@ Turn Vim keys off from the View menu. Insert mode keeps the shortcuts above, exc
 | File tree | `j k` with counts, `h` / `l` to close / open a folder or step out / in, `l` or `o` opens a file (`O` in a new tab), `gg G`, `Ctrl+D` / `Ctrl+U`, `-` to the parent folder; vim's application keys, the leader's among them, mean the same here as in the text |
 | Files and tabs | `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa`, `ZZ`, `ZQ`, `:e[!] [file]`, `:enew`, `:tabnew [file]`, `:tabe file`, `gt gT`, `:tabn`, `:tabp` |
 | Lines | `:`; `:s`, `:d`, `:y` over a range (`%`, `5`, `.`, `$`, `'<,'>`, `+n`, `-n`) |
-| Leader (Space) | `SPC f f` find a file, `SPC f g` search in files, `SPC d` toggle the file tree |
+| Leader (Space) | `SPC f f` find a file, `SPC f g` search in files, `SPC f w` open workspace, `SPC d` toggle the file tree |
 
 `:s` patterns are POSIX extended regular expressions ([regex-tdfa](https://hackage.haskell.org/package/regex-tdfa)), so groups and `|` need no backslash, as in Vim's `\v` mode. `\s`, `\d`, and `\w` work. In the replacement, `&` is the match, `\1` to `\9` its groups, and `\r` a line break. The flags are `g` and `i`.
 
@@ -122,7 +123,7 @@ To write out every setting with its default and a description:
 cabal run ned -- --default-config > ~/.config/ned/config.dhall
 ```
 
-ned remembers the window's size, whether it was maximized, and the file tree's width, visibility, and position relative to the buffers in `layout.json` in `~/.local/state/ned` (`%LOCALAPPDATA%\ned` on Windows), so `windowWidth`, `windowHeight`, and `showFileTree` only set the first run. Delete the file to start from them again.
+ned remembers the window's size, whether it was maximized, and the file tree's width, visibility, and position relative to the buffers in `layout.json` in `~/.local/state/ned` (`%LOCALAPPDATA%\ned` on Windows), so `windowWidth`, `windowHeight`, and `showFileTree` only set the first run. Delete the file to start from them again. Recently opened workspaces are stored in `workspaces.json` in the same folder.
 
 Sizes are Doubles, so write `18.0`, not `18`. A field that is misspelled or has the wrong type is an error, and ned starts with the defaults. ned applies changes when you save the file, except `uiFontSize`, `bufferFont`, and the window size, which need a restart.
 

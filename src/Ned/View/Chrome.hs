@@ -44,7 +44,7 @@ import Ned.Highlight (langName)
 import Ned.Lsp (Diagnostic (..))
 import qualified Ned.Picker as P
 import Ned.Text (showT)
-import Ned.Theme (closeRed, colBackground, colDiagnostic, colPreview, menuChrome, tabChrome, vimModeColor, windowEdge)
+import Ned.Theme (closeRed, colBackground, colDiagnostic, colPreview, ghostButtonStyle, menuChrome, tabChrome, vimModeColor, windowEdge)
 import Text.Read (readMaybe)
 
 --------------------------------------------------------------------------------
@@ -119,6 +119,7 @@ appMenus ref app = [("File", fileMenu), ("Edit", editMenu), ("View", viewMenu)]
     fileMenu = do
       item "New" (bound chordNew) (newFile ref)
       item "Open..." (Just chordOpen) (openDialog ref)
+      item "Open Workspace..." (Just chordOpenWorkspace) (openWorkspaceModal ref)
       item "Open Directory..." (Just chordOpenDir) (openDirectoryDialog ref)
       item "Find File..." (bound chordFindFile) (openPicker ref P.fileSource)
       item "Save" (Just chordSave) (save ref False)
@@ -174,6 +175,9 @@ editorMenu ref buf = do
 
 treeMenu :: IORef App -> App -> NanoUI ()
 treeMenu ref app = do
+  menuRow ref "Open Workspace..." (Just chordOpenWorkspace) (openWorkspaceModal ref)
+  menuRow ref "Open Directory..." (Just chordOpenDir) (openDirectoryDialog ref)
+  menuSeparator
   menuEntry ref (isJust (appPath app)) "Reveal Current File" Nothing (for_ (appPath app) (onTree ref . FT.reveal))
   menuEntry ref (hasParentRoot (appTree app)) "Open Parent Folder" Nothing (onTree ref FT.parentRoot)
   menuSeparator
@@ -376,8 +380,7 @@ editorBar ref app = case appBar app of
       tooltip resp tip
       pure (respClicked resp)
     barGhostBtn boxSz iconSz fg glyph tip = do
-      let st t = subtle (buttonStyle (cornerRadius 4 . foreground fg) t)
-      resp <- styled st (buttonContentWith' (tight . fixedWH boxSz boxSz . alignCenter . alignMiddle) (svgIconWith (fixedWH iconSz iconSz . fontColor fg) glyph))
+      resp <- styled (ghostButtonStyle fg) (buttonContentWith' (tight . fixedWH boxSz boxSz . alignCenter . alignMiddle) (svgIconWith (fixedWH iconSz iconSz . fontColor fg) glyph))
       tooltip resp tip
       pure (respClicked resp)
 

@@ -18,7 +18,9 @@ import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
 import Ned.App.Commands (PaletteCommand (..), commandPaletteCommands)
 import Ned.App.Layout (loadLayout, saveLayout)
-import Ned.App.State (App (appLayout, appStatus, appTree, appTreeShown), WindowLayout (..), newApp, openDirectoryPath)
+import Ned.App.State (App (appEditor, appLayout, appPath, appStatus, appTree, appTreeShown, appWorkspaceHistory), WindowLayout (..), newApp, openDirectoryPath, openSettingsFilePath, removeWorkspaceFromHistory)
+import Ned.App.Workspace
+import Ned.Editor (Editor (edBuffer))
 import qualified Ned.FileTree as FT
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
@@ -227,6 +229,7 @@ main = do
       askedAt t at ks = (\(v, b) -> (vimRequests v, B.bufCursor b, vimMode v)) <$> feedKeys noClip 20 ks (newVim, B.setCursor False at (B.fromText t))
   asked src " ff" >>= check "leader ff" [FindFile]
   asked src " fg" >>= check "leader fg" [Grep]
+  asked src " fw" >>= check "leader fw" [OpenWorkspace]
   asked src " d" >>= check "leader d" [ToggleTree]
   asked src ":wq\r" >>= check ":wq" [Save, Quit False]
   asked src "ngt" >>= check "n and gt" [FindAgain True, NextTab True]
@@ -347,16 +350,24 @@ main = do
   check "invalid outerGrid ignored" Nothing (layoutOuterGrid (appLayout invalidLayout))
   removePathForcibly layoutDir
 
-  -- Open directory -----------------------------------------------------------
+  -- Open directory and workspace history -------------------------------------
   let openDir = tmp </> "ned-test-open-dir"
       openSub = openDir </> "workspace"
+      openOther = openDir </> "second-ws"
+      openProj = openDir </> "proj-api"
+      openMissing = openDir </> "gone-ws"
       openFile' = openSub </> "a.txt"
+      wsHistoryFile = openDir </> "workspaces.json"
   removePathForcibly openDir
   createDirectoryIfMissing True openSub
+  createDirectoryIfMissing True openOther
+  createDirectoryIfMissing True openProj
   writeFile openFile' "hi\n"
   dirBase <- newApp defaultConfig {cfgShowFileTree = False}
   dirRef <- newIORef dirBase
   check "command palette includes Open Directory..." True (any ((== "Open Directory...") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
+  check "command palette includes Open Workspace..." True (any ((== "Open Workspace...") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
+  check "command palette includes Open Settings File" True (any ((== "Open Settings File") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
   let beforeVer = FT.ftVersion (appTree dirBase)
   openedDir <- openDirectoryPath (addTrailingPathSeparator openSub) dirBase {appTree = (appTree dirBase) {FT.ftSelected = Just "old"}}
   check "openDirectoryPath sets normalized root" openSub (FT.ftRoot (appTree openedDir))
@@ -364,9 +375,57 @@ main = do
   check "openDirectoryPath clears selection" Nothing (FT.ftSelected (appTree openedDir))
   check "openDirectoryPath bumps tree version" True (FT.ftVersion (appTree openedDir) > beforeVer)
   check "openDirectoryPath status" "Opened workspace" (appStatus openedDir)
+  check "openDirectoryPath records history head" (Just openSub) (case appWorkspaceHistory openedDir of x : _ -> Just x; [] -> Nothing)
   notDir <- openDirectoryPath openFile' openedDir
   check "openDirectoryPath ignores regular file" openSub (FT.ftRoot (appTree notDir))
   check "openDirectoryPath error status" True ("Could not open directory" `T.isPrefixOf` appStatus notDir)
+  check "openDirectoryPath failure keeps history" (appWorkspaceHistory openedDir) (appWorkspaceHistory notDir)
+
+  openedSecond <- openDirectoryPath openOther openedDir
+  check "second directory moves to history head" [openOther, openSub] (take 2 (appWorkspaceHistory openedSecond))
+  reopenedFirst <- openDirectoryPath openSub openedSecond
+  check "reopening deduplicates and promotes to head" [openSub, openOther] (take 2 (appWorkspaceHistory reopenedFirst))
+  let trimmed = removeWorkspaceFromHistory openOther reopenedFirst
+  check "removeWorkspaceFromHistory drops entry" False (any (== openOther) (appWorkspaceHistory trimmed))
+
+  check "recordWorkspacePath caps history" maxWorkspaceHistory (length (foldl' (flip recordWorkspacePath) [] [openDir </> ("d" <> show i) | i <- [1 .. maxWorkspaceHistory + 10]]))
+  check "shortenHome exact home" "~" (shortenHome openDir openDir)
+  check "shortenHome child path" (T.pack ("~" </> "workspace")) (shortenHome openDir openSub)
+  check "shortenHome avoids sibling prefix match" (T.pack (openDir <> "2" </> "x")) (shortenHome openDir (openDir <> "2" </> "x"))
+
+  loadWorkspaceHistory wsHistoryFile >>= check "missing workspaces.json returns empty" []
+  saveWorkspaceHistory wsHistoryFile [addTrailingPathSeparator openSub, openOther, openSub]
+  loadWorkspaceHistory wsHistoryFile >>= check "workspaces.json round-trips deduplicated" [openSub, openOther]
+  BS.writeFile wsHistoryFile "{not json"
+  loadWorkspaceHistory wsHistoryFile >>= check "corrupt workspaces.json returns empty" []
+
+  let cfgProjs =
+        [ Project "backend" openProj (cfgFiles defaultConfig)
+        , Project "workspace-proj" openSub (cfgFiles defaultConfig)
+        ]
+      existsStub p = pure (p /= openMissing)
+  entries <- buildWorkspaceEntries openDir openSub [openSub, openOther, openMissing] cfgProjs existsStub
+  check "workspace entries order: current, MRU, projects" [openSub, openOther, openMissing, openProj] (map wsPath entries)
+  check "workspace current flags" [True, False, False, False] (map wsCurrent entries)
+  check "workspace project tags" [Just "workspace-proj", Nothing, Nothing, Just "backend"] (map wsProject entries)
+  check "workspace existence flags" [True, True, False, True] (map wsExists entries)
+  check "wsRemovable only for non-current non-project history" [False, True, True, False] (map wsRemovable entries)
+  check "initialWorkspaceState highlights previous workspace" 1 (wsCursor (initialWorkspaceState entries))
+  check "initialWorkspaceState single entry cursor at 0" 0 (wsCursor (initialWorkspaceState (take 1 entries)))
+  check "rankWorkspaces empty query preserves order" (map wsPath entries) (map wsPath (rankWorkspaces "" entries))
+  check "rankWorkspaces matches project name" [openProj] (map wsPath (rankWorkspaces "backend" entries))
+  check "rankWorkspaces matches folder name" [openOther] (map wsPath (rankWorkspaces "second" entries))
+  check "rankWorkspaces misses unknown query" [] (rankWorkspaces "zzzzz" entries)
+  let settingsFile = openDir </> "nested-cfg" </> "config.dhall"
+  createdCfg <- openSettingsFilePath settingsFile openedDir
+  check "openSettingsFilePath creates and opens missing config" (Just settingsFile) (appPath createdCfg)
+  check "openSettingsFilePath seeds defaultConfigText" defaultConfigText (text (edBuffer (appEditor createdCfg)))
+  check "openSettingsFilePath preserves tree root" openSub (FT.ftRoot (appTree createdCfg))
+  check "openSettingsFilePath creation status" "Created config.dhall" (appStatus createdCfg)
+  TIO.writeFile settingsFile "{ vimKeys = False }\n"
+  existingCfg <- openSettingsFilePath settingsFile openedDir
+  check "openSettingsFilePath preserves existing config contents" "{ vimKeys = False }\n" (text (edBuffer (appEditor existingCfg)))
+  check "openSettingsFilePath existing status" "Opened config.dhall" (appStatus existingCfg)
   removePathForcibly openDir
 
   -- Picker sources -----------------------------------------------------------

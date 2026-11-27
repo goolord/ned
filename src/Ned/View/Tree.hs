@@ -4,6 +4,7 @@ module Ned.View.Tree
   ) where
 
 import Control.Monad (void, when)
+import Data.ByteString (ByteString)
 import Data.Maybe (fromMaybe)
 import Data.Primitive.SmallArray (SmallArray, indexSmallArray, sizeofSmallArray, smallArrayFromList)
 import Data.Text (Text)
@@ -13,26 +14,44 @@ import NanoUI.Monad (nextId)
 import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), customWidgetWithId, defaultCustomWidgetSpec)
 import Ned.Editor.Vim (Request)
 import Ned.FileTree
-import Ned.Theme (TreeColors (..), languageTint, treeColors)
+import Ned.Theme (TreeColors (..), ghostButtonStyle, languageTint, treeColors)
 import Ned.Widget
 import System.FilePath (equalFilePath)
 
 fileTreePanel ::
-  ((Layout -> Layout) -> NanoUI () -> NanoUI ()) ->
+  ((Layout -> Layout) -> NanoUI Bool -> NanoUI Bool) ->
   Bool ->
   Bool ->
   Maybe FilePath ->
   FileTree ->
-  NanoUI (Response, FileTree, Maybe FilePath, [Request])
+  NanoUI (Response, FileTree, Maybe FilePath, [Request], Bool)
 fileTreePanel header vim wantFocus current ft0 =
   columnWith (tight . gap 0 . fillW . fillH) $ do
     -- Fixed 33 px height puts the tree header separator at y=65, flush with the 34 px TabContained bottom rule.
-    header (padXY 12 0 . tight . fillW . fixedH 33 . gap 6 . itemsCenter) $ do
-      theme <- uiTheme
-      when wantFocus $ box (fixedWH 2 14) (themeLink theme)
-      labelWith (fillW . singleLine . ellipsisEnd . tight . fontSemiBold . fontSizeScale 0.92) (rootName ft0)
+    switchClicked <-
+      header (padLRTB 12 6 0 0 . tight . fillW . fixedH 33 . gap 6 . itemsCenter) $ do
+        theme <- uiTheme
+        when wantFocus $ box (fixedWH 2 14) (themeLink theme)
+        labelWith (fillW . minW 0 . singleLine . ellipsisEnd . tight . fontSemiBold . fontSizeScale 0.92) (rootName ft0)
+        let fg = themeMuted theme
+        resp <-
+          styled (ghostButtonStyle fg) $
+            buttonContentWith' (tight . fixedWH 22 22 . alignCenter . alignMiddle) $
+              svgIconWith (fixedWH 12 12 . fontColor fg) switchWorkspaceIcon
+        tooltip resp "Open Workspace\x2026 (Ctrl+Shift+W)"
+        pure (respClicked resp)
     separator
-    treeRows vim wantFocus current ft0
+    (resp, ft1, opened, asked) <- treeRows vim wantFocus current ft0
+    pure (resp, ft1, opened, asked, switchClicked)
+
+switchWorkspaceIcon :: Svg
+switchWorkspaceIcon =
+  either (error . ("Ned.View.Tree: icon did not parse: " <>)) id $
+    parseSvg
+      ( "<svg viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>\
+        \<polyline points='4.5,6.2 8,2.8 11.5,6.2'/><polyline points='4.5,9.8 8,13.2 11.5,9.8'/></svg>" ::
+          ByteString
+      )
 
 treeRows :: Bool -> Bool -> Maybe FilePath -> FileTree -> NanoUI (Response, FileTree, Maybe FilePath, [Request])
 treeRows vim wantFocus current ft0 = do

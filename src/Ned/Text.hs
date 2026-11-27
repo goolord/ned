@@ -21,11 +21,13 @@ module Ned.Text
   , indentOf
   , wholeWord
 
-    -- * Case folding
+    -- * Case folding and fuzzy matching
   , foldCase
+  , fuzzyScore
   ) where
 
 import Data.Char (isAlphaNum, isSpace)
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.NanoRope.Measured (Measure (..))
@@ -165,3 +167,22 @@ indentOf = T.takeWhile (\c -> c == ' ' || c == '\t')
 -- | Fold ASCII uppercase to lowercase, preserving character offsets.
 foldCase :: Text -> Text
 foldCase = T.map (\c -> if c >= 'A' && c <= 'Z' then toEnum (fromEnum c + 32) else c)
+
+-- | Case-insensitive subsequence score favoring word boundaries, runs, and early hits.
+fuzzyScore :: Text -> Text -> Maybe Int
+fuzzyScore query candidate
+  | null needle = Just 0
+  | otherwise = walk needle hay 0 Nothing Nothing 0
+  where
+    needle = T.unpack (T.toCaseFold (T.strip query))
+    hay = T.unpack (T.toCaseFold candidate)
+    walk [] _ _ _ _ !score = Just score
+    walk _ [] _ _ _ _ = Nothing
+    walk (wanted : rest) (h : hs) !at prevCh lastMatch !score
+      | wanted == h =
+          let boundary = maybe True (not . isAlphaNum) prevCh
+              consecutive = lastMatch == Just (at - 1)
+              points = (if boundary then 12 else 0) + (if consecutive then 9 else 0) - maybe 0 (at -) lastMatch
+              startBonus = if isNothing lastMatch then max 0 (12 - at) else 0
+           in walk rest hs (at + 1) (Just h) (Just at) (score + points + startBonus)
+      | otherwise = walk (wanted : rest) hs (at + 1) (Just h) lastMatch score

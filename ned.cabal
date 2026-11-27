@@ -73,12 +73,14 @@ library
         Ned.App
         Ned.App.State
         Ned.App.Layout
+        Ned.App.Workspace
         Ned.App.Commands
         Ned.App.Frame
 
         -- Views and selftest
         Ned.View
         Ned.View.CommandPalette
+        Ned.View.Workspace
         Ned.View.Code
         Ned.View.Editor
         Ned.View.Tree

@@ -12,7 +12,9 @@ module Ned.App.State
   , HeldTab (..)
   , newApp
   , openPath
+  , openSettingsFilePath
   , openDirectoryPath
+  , removeWorkspaceFromHistory
 
     -- * Panes
   , treePaneId
@@ -58,7 +60,9 @@ module Ned.App.State
   , lspOffset
   ) where
 
+import Control.Exception (IOException, try)
 import Control.Monad (guard)
+import qualified Data.ByteString as BS
 import Data.IORef (IORef, newIORef)
 import Data.List (find)
 import Data.Map.Strict (Map)
@@ -66,15 +70,23 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import Data.Word (Word64)
 import NanoUI (DragHandle, DragPhase (..), Size (..), Stream, V2 (..), newStream)
 import NanoUI.Backend.Sdl (FileDialogId)
 import NanoUI.Markdown (MarkdownCache, MarkdownDoc, newMarkdownCache)
 import NanoUI.Widgets.PaneGrid (GridNode)
+import Ned.App.Workspace
+  ( WorkspaceState (..)
+  , normalizeWorkspacePath
+  , recordWorkspacePath
+  , removeWorkspaceEntry
+  , removeWorkspacePath
+  )
 import qualified Ned.Buffer as B
 import Ned.Complete (Source, buffersSource)
 import Ned.Complete.Tags (Tags, tagSource)
-import Ned.Config (Config (..), Reading)
+import Ned.Config (Config (..), Reading, defaultConfigText)
 import Ned.Editor
 import Ned.Editor.Vim (Request, newVim)
 import Ned.File
@@ -84,8 +96,8 @@ import Ned.Highlight (languageFor, plainText)
 import Ned.Lsp (Diagnostic (..), Latest, Servers, fromUtf16, newLatest, newServers)
 import Ned.Picker (Picker)
 import Ned.Text (clamp)
-import System.Directory (doesDirectoryExist, doesFileExist, getCurrentDirectory, makeAbsolute)
-import System.FilePath (dropTrailingPathSeparator, equalFilePath, normalise, takeFileName)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getCurrentDirectory, makeAbsolute)
+import System.FilePath (equalFilePath, takeDirectory, takeFileName)
 
 --------------------------------------------------------------------------------
 -- State types
@@ -166,6 +178,9 @@ data App = App
   , appConfigWatch :: !(Stream FilePath (Int, Maybe Reading))
   , appTagsWatch :: !(Stream FilePath Tags)
   , appCommandPalette :: !(Maybe PaletteState)
+  , appWorkspaceModal :: !(Maybe WorkspaceState)
+  , appWorkspaceHistory :: ![FilePath]
+  , appWorkspaceHistoryPath :: !(Maybe FilePath)
   , appPending :: !(Maybe Pending)
   , appTitle :: !Text
   , appTree :: !FileTree
@@ -199,7 +214,7 @@ data Tip
 
 newApp :: Config -> IO App
 newApp cfg = do
-  cwd <- getCurrentDirectory
+  cwd <- normalizeWorkspacePath <$> getCurrentDirectory
   servers <- newServers
   answers <- newIORef []
   sync <- newLatest
@@ -244,6 +259,9 @@ newApp cfg = do
       , appConfigWatch = configWatch
       , appTagsWatch = tagsWatch
       , appCommandPalette = Nothing
+      , appWorkspaceModal = Nothing
+      , appWorkspaceHistory = [cwd]
+      , appWorkspaceHistoryPath = Nothing
       , appPending = Nothing
       , appTitle = ""
       , appTree = FT.newFileTree cwd
@@ -310,16 +328,55 @@ openPath placement line path0 app = do
       where
         buf = edBuffer (appEditor a)
 
--- | Set the file tree root to @path0@ (showing the tree if hidden).
+-- | Open the settings file in a tab (creating it with 'defaultConfigText' if missing) without changing the tree root.
+openSettingsFilePath :: FilePath -> App -> IO App
+openSettingsFilePath path0 app = do
+  path <- makeAbsolute path0
+  exists <- doesFileExist path
+  ready <-
+    if exists
+      then pure (Right ())
+      else try @IOException $ do
+        createDirectoryIfMissing True (takeDirectory path)
+        BS.writeFile path (TE.encodeUtf8 defaultConfigText)
+  case ready of
+    Left err -> pure app {appStatus = "Could not create settings file " <> T.pack path <> ": " <> T.pack (show err)}
+    Right () -> do
+      opened <- openPath InNewTab Nothing path app
+      let keptTree =
+            if equalFilePath (FT.ftRoot (appTree opened)) (FT.ftRoot (appTree app))
+              then appTree opened
+              else appTree app
+      pure
+        opened
+          { appTree = keptTree
+          , appStatus = if exists then appStatus opened else "Created " <> T.pack (takeFileName path)
+          }
+
+-- | Set the file tree root to @path0@ (showing the tree if hidden) and record it in workspace history.
 openDirectoryPath :: FilePath -> App -> IO App
 openDirectoryPath path0 app = do
-  path <- dropTrailingPathSeparator . normalise <$> makeAbsolute path0
+  path <- normalizeWorkspacePath <$> makeAbsolute path0
   exists <- doesDirectoryExist path
   if not exists
     then pure app {appStatus = "Could not open directory " <> T.pack path}
     else
       let tree = (FT.refresh (FT.collapseAll (FT.setRoot path (appTree app)))) {FT.ftSelected = Nothing, FT.ftReveal = False}
-       in pure app {appTree = tree, appTreeShown = True, appStatus = "Opened " <> FT.rootName tree}
+       in pure
+            app
+              { appTree = tree
+              , appTreeShown = True
+              , appWorkspaceHistory = recordWorkspacePath path (appWorkspaceHistory app)
+              , appStatus = "Opened " <> FT.rootName tree
+              }
+
+-- | Remove @path@ from workspace history and any open workspace modal snapshot.
+removeWorkspaceFromHistory :: FilePath -> App -> App
+removeWorkspaceFromHistory path app =
+  app
+    { appWorkspaceHistory = removeWorkspacePath path (appWorkspaceHistory app)
+    , appWorkspaceModal = removeWorkspaceEntry path <$> appWorkspaceModal app
+    }
 
 --------------------------------------------------------------------------------
 -- Panes
@@ -618,7 +675,7 @@ toNewPane src key npid a0 = case paneOf src a0 >>= paneDoc key of
 --------------------------------------------------------------------------------
 
 modalUp :: App -> Bool
-modalUp app = isJust (appPending app) || isJust (appPicker app) || isJust (appCommandPalette app)
+modalUp app = isJust (appPending app) || isJust (appPicker app) || isJust (appCommandPalette app) || isJust (appWorkspaceModal app)
 
 findMarks :: App -> (B.Matching, Text)
 findMarks app = (appFindMatching app, if appBar app == BarFind then appFindText app else "")

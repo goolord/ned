@@ -364,12 +364,14 @@ previewBody size fm cellW pk0
       when (chorded inp 'u') (scrollPages sid (V2 0 (-0.5)) ScrollInstant)
       setScrollStep sid (3 * lineH)
       offX <- maybe 0 (v2X . scrollOffset) <$> getScrollMetrics sid
+      boldRuns <- boldMatchesGrid size cellW
       let scene =
             CodeScene
               { csPreview = pv
               , csFontSize = size
               , csLineH = lineH
               , csCellW = cellW
+              , csBoldRuns = boldRuns
               , csGutterW = gutterW
               , csScrollX = clamp 0 (max 0 (contentW - viewW)) offX
               , csViewW = viewW
@@ -393,6 +395,7 @@ data CodeScene = CodeScene
   , csFontSize :: !Float
   , csLineH :: !Float
   , csCellW :: !Float
+  , csBoldRuns :: !Bool
   , csGutterW :: !Float
   , csScrollX :: !Float
   , csViewW :: !Float
@@ -409,7 +412,7 @@ drawCode sc rect@(Rect x y w h) =
     lineY i = y + topPad + fromIntegral i * lineH
     gx = x + csScrollX sc
     firstCell = max 0 (floor (csScrollX sc / csCellW sc) - 1)
-    textGrid = Grid (x + csGutterW sc + 6) (csCellW sc) (csFontSize sc) firstCell (firstCell + ceiling (csViewW sc / csCellW sc) + 2)
+    textGrid = Grid (x + csGutterW sc + 6) (csCellW sc) (csFontSize sc) firstCell (firstCell + ceiling (csViewW sc / csCellW sc) + 2) (csBoldRuns sc)
     isHit i = pvHit pv == Just (pvFirst pv + i)
 
     lineOps i =

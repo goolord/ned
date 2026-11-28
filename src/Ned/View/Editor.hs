@@ -4,6 +4,7 @@ module Ned.View.Editor
   ) where
 
 import Control.Monad (when)
+import Data.Bits (xor)
 import qualified Data.IntMap.Strict as IM
 import Data.Maybe (fromMaybe)
 import Data.Primitive.SmallArray (SmallArray, smallArrayFromList)
@@ -26,27 +27,24 @@ import Ned.Widget (thumbSpan)
 
 -- | Render the editor as four custom widgets (so cursor shape updates per region),
 -- returning its response, updated state, and caret rectangle for popups/IME.
-editorView :: Int -> Bool -> Bool -> (B.Matching, Text) -> [(Int, Int, Int)] -> Source -> Editor -> NanoUI (Response, Editor, Rect)
-editorView textKey activePane wantFocus (matching, marks) diagnostics others ed0 = do
+editorView :: Rect -> Int -> Bool -> Bool -> (B.Matching, Text) -> [(Int, Int, Int)] -> Source -> Editor -> NanoUI (Response, Editor, Rect)
+editorView rect textKey activePane wantFocus (matching, marks) diagnostics others ed0 = do
   widGutter <- nextId
   wid <- nextId
   widBar <- nextId
   widHBar <- nextId
   fm <- resolveFontUi (edFontSize ed0) WeightNormal FontStyleNormal FontMono
   cellW <- cellWidth (lineWidthUi fm)
-  prevGutter <- lastRect widGutter
-  prevBar <- lastRect widBar
-  prevHBar <- lastRect widHBar
-  let rect = case (prevGutter, prevBar, prevHBar) of
-        (Just (Rect gx gy _ _), Just (Rect bx _ bw _), Just (Rect _ hy _ hh)) ->
-          Rect gx gy (bx + bw - gx) (hy + hh - gy)
-        _ -> Rect 0 0 800 600
 
   when wantFocus (holdFocus wid)
 
   fr <- editorFrame wantFocus others rect cellW fm ed0
   let ed1 = efEditor fr
       g = efGeometry fr
+  boldRuns <- boldMatchesGrid (edFontSize ed1) cellW
+  let firstLn = floor (edScrollY ed1) :: Int
+      lastLn = min (B.lineCount (edBuffer ed1) - 1) (firstLn + ceiling (max 1 (rectH rect - scrollBarH) / gLineH g))
+      rowCache'@(_, _, rowMap) = lexVisibleRows (edRowCache ed1) (edBuffer ed1) (edLang ed1) (efLexStart fr) firstLn lastLn
   _ <- useInputMethod wid InputNormal (caretRect g rect ed1)
   let scene =
         EditorScene
@@ -55,6 +53,8 @@ editorView textKey activePane wantFocus (matching, marks) diagnostics others ed0
           , esBuffer = edBuffer ed1
           , esLang = edLang ed1
           , esLexStart = efLexStart fr
+          , esRowMap = rowMap
+          , esBoldRuns = boldRuns
           , esScrollY = edScrollY ed1
           , esScrollX = edScrollX ed1
           , esFontSize = edFontSize ed1
@@ -85,7 +85,32 @@ editorView textKey activePane wantFocus (matching, marks) diagnostics others ed0
       pure (respGutter <> respText)
     (respHBar, ()) <- customWidgetWithId widHBar (part PartHBar UiCursorDefault (fillW . fixedH scrollBarH))
     pure (respRow <> respHBar)
-  pure (resp, ed1, caretRect g rect ed1)
+  pure (resp, ed1 {edRowCache = rowCache'}, caretRect g rect ed1)
+
+-- | Cache lexed lines for @[firstLn .. lastLn]@, reusing any line whose entry lexer state matches.
+lexVisibleRows ::
+  (Int, Text, IM.IntMap (LexState, Text, [Span], LexState)) ->
+  Buffer ->
+  Lang ->
+  LexState ->
+  Int ->
+  Int ->
+  (Int, Text, IM.IntMap (LexState, Text, [Span], LexState))
+lexVisibleRows (cVer, cLang, cMap0) buf lang lexStart firstLn lastLn =
+  let ver = B.bufVersion buf
+      lname = langName lang
+      base = if cVer == ver && cLang == lname then cMap0 else IM.empty
+      go !st !ln !cache
+        | ln > lastLn = cache
+        | B.isLongLine buf ln = go st (ln + 1) cache
+        | Just (stIn, _, _, stOut) <- IM.lookup ln cache, stIn == st = go stOut (ln + 1) cache
+        | otherwise =
+            let txt = B.lineText buf ln
+                (spans, stOut) = lexLine lang st txt
+             in go stOut (ln + 1) (IM.insert ln (st, txt, spans, stOut) cache)
+      cache1 = go lexStart firstLn base
+      cache2 = if IM.size cache1 <= 256 then cache1 else IM.filterWithKey (\k _ -> k >= firstLn - 64 && k <= lastLn + 64) cache1
+   in (ver, lname, cache2)
 
 data EditorScene = EditorScene
   { esKey :: !Int
@@ -93,6 +118,8 @@ data EditorScene = EditorScene
   , esBuffer :: !Buffer
   , esLang :: !Lang
   , esLexStart :: !LexState
+  , esRowMap :: !(IM.IntMap (LexState, Text, [Span], LexState))
+  , esBoldRuns :: !Bool
   , esScrollY :: !Double
   , esScrollX :: !Float
   , esFontSize :: !Float
@@ -118,6 +145,11 @@ caretRect g (Rect x y _ _) ed =
 
 data Part = PartGutter | PartText | PartBar | PartHBar
 
+diagnosticsKey :: [(Int, Int, Int)] -> Int
+diagnosticsKey = foldl' step 0
+  where
+    step !acc (a, b, c) = ((acc * 16777619 `xor` a) * 16777619 `xor` b) * 16777619 `xor` c
+
 editorSceneKey :: Part -> EditorScene -> Int
 editorSceneKey which sc =
   let buf = esBuffer sc
@@ -135,7 +167,7 @@ editorSceneKey which sc =
           , keyPart (fst (B.cursorPosition buf))
           , keyPart (B.hasSelection buf)
           , keyPart (esActivePane sc)
-          , keyPart (show (esDiagnostics sc))
+          , keyPart (diagnosticsKey (esDiagnostics sc))
           ]
         PartBar ->
           [ keyPart (2 :: Int)
@@ -164,7 +196,7 @@ editorSceneKey which sc =
           , keyPart (B.matchExact (esMatching sc))
           , keyPart (B.matchWord (esMatching sc))
           , keyPart (esFind sc)
-          , keyPart (show (esDiagnostics sc))
+          , keyPart (diagnosticsKey (esDiagnostics sc))
           , keyPart (langName (esLang sc))
           , keyPart lexTag
           , keyPart lexInt
@@ -223,7 +255,7 @@ drawEditor which sc own@(Rect ox oy ow oh) =
     firstCell = max 0 (floor (esScrollX sc / cellW) - 1) :: Int
     lastCell = firstCell + ceiling (w / cellW) + 2
     cellX c = textX + fromIntegral c * cellW
-    textGrid = Grid textX cellW (esFontSize sc) firstCell lastCell
+    textGrid = Grid textX cellW (esFontSize sc) firstCell lastCell (esBoldRuns sc)
     (thumbTop, thumbH) = thumbSpan (scroller g rect buf) (esScrollY sc)
     (thumbLeft, thumbW) = thumbSpan (hscroller g rect buf) (realToFrac (esScrollX sc))
     (selFrom, selTo) = B.selectionRange buf
@@ -235,6 +267,9 @@ drawEditor which sc own@(Rect ox oy ow oh) =
       | B.isLongLine buf ln =
           let t = B.lineWindow buf ln firstCell lastCell
            in ViewRow ln True t [Span (T.length t) TokPlain] : lexed st rest
+      | Just (stIn, t, spans, st') <- IM.lookup ln (esRowMap sc)
+      , stIn == st =
+          ViewRow ln False t spans : lexed st' rest
       | otherwise =
           let t = B.lineText buf ln
               (spans, st') = lexLine (esLang sc) st t

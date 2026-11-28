@@ -873,6 +873,22 @@ selftestIn dir mfile say = do
       Just (Split _ AxisV _ (Pane 2) (Pane 1)) -> pure ()
       other -> fail ("selftest: dragging tree to right side left outer grid at " <> show other)
 
+    -- Single-pass resize settling (no multi-frame dirty cascade) -------------
+    let assertResizeSettles tag = do
+          _ <- sdlDrawFrame ctx (appView ref) env base False
+          forM_ [Size 1040 720, Size 1180 800, Size 960 680, size] $ \sz -> do
+            dirty <- sdlDrawFrame ctx (appView ref) env base {inputWindowSize = sz} False
+            assert (not dirty) (tag <> " resize to " <> show sz <> " left context dirty (multi-pass lag)")
+    treeWBefore <- layoutTreeWidth . appLayout <$> getApp
+    assertResizeSettles "tree right"
+    layoutTreeWidth . appLayout <$> getApp >>= assertEq "tree width preserved across resize" treeWBefore
+    chord 'f' >> typed "demo"
+    assertResizeSettles "find bar open"
+    key plain KeyEscape
+    chord 'b'
+    assertResizeSettles "tree hidden"
+    chord 'b'
+
     -- Resize benchmark -------------------------------------------------------
     let resizeRun name ui = do
           t0 <- getMonotonicTime

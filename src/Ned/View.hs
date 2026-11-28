@@ -5,15 +5,14 @@ module Ned.View
   , tracedView
   ) where
 
-import Control.Applicative ((<|>))
 import Control.Monad (unless, void, when)
 import Data.Char (isSpace, toUpper)
 import Data.Foldable (for_, traverse_)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, intercalate)
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
-import Data.Primitive.SmallArray (smallArrayFromList)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.NanoRope.Measured as Rope
@@ -22,21 +21,9 @@ import Data.Word (Word64)
 import GHC.Clock (getMonotonicTime)
 import NanoUI
 import NanoUI.Backend.Sdl (openUrl)
+import NanoUI.Chrome (captionBarHeight)
 import NanoUI.Markdown (Block (CodeBlock), MarkdownConfig (..), MarkdownDoc, appendMarkdown, defaultMarkdownConfig, markdownConfigured, parseMarkdown)
-import NanoUI.Widgets.Custom (DrawOp (..), drawingVersioned)
-import NanoUI.Widgets.PaneGrid
-  ( GridAxis (..)
-  , PaneGridConfig (..)
-  , PaneGridCtx (..)
-  , PaneGridDrop
-  , PaneGridResponse (..)
-  , PaneTree (..)
-  , PaneView (..)
-  , defaultPaneGridConfig
-  , paneDragHandle
-  , paneGrid
-  , pgdRect
-  )
+import NanoUI.Widgets.PaneGrid (GridAxis (..))
 import qualified NanoUI.Widgets.PaneGrid as G (GridNode (..))
 import Ned.App.Commands
 import Ned.App.Frame
@@ -49,14 +36,15 @@ import Ned.Config (Config (..), watchConfig)
 import Ned.Editor (Editor (..))
 import Ned.Editor.Vim (Vim (..))
 import Ned.FileTree (FileTree (..), minTreeWidth, rootName)
-import Ned.Highlight (Lang, LexState (LexNormal), Span (..), TokenKind (TokPlain), languageNamed, lexLine, plainText)
+import Ned.Highlight (Lang, LexState (LexNormal), Span (..), TokenKind (TokPlain), langName, languageNamed, lexLine, plainText)
 import Ned.Lsp (Diagnostic (..), severityName)
 import Ned.Picker (Item (..))
-import Ned.Theme (colDiagnostic, colMenu, colPreview, modalSurface, paneChrome, tokenColor, tokenWeight)
+import Ned.Theme (colDiagnostic, colPreview, modalSurface, paneChrome, tokenColor, tokenWeight)
 import Ned.View.Chrome
 import Ned.View.CommandPalette (commandPaletteOverlay)
 import Ned.View.Editor (editorView)
 import Ned.View.Picker (pickerOverlay)
+import Ned.View.SplitGrid
 import Ned.View.Tree (fileTreePanel)
 import Ned.View.Workspace (workspaceOverlay)
 import Text.Printf (printf)
@@ -83,11 +71,16 @@ appView ref = do
     separator
 
     app1 <- readApp ref
+    Size winW winH <- inputWindowSize <$> askInput
+    border <- windowBorderFor <$> askWindow
     let unblocked = not (modalUp app0) && T.null (appOpenMenu app1)
+        topChrome = border + captionBarHeight + 1
+        botChrome = border + editorBarHeight (appBar app1) + 1 + statusBarHeight
+        workspaceRect = Rect border topChrome (max 0 (winW - 2 * border)) (max 0 (winH - topChrome - botChrome))
     treeResp <- liftIO (newIORef Nothing)
     edResps <- liftIO (newIORef [])
-    gridResp <- treeEditorGrid ref (treePane ref app1 unblocked treeResp) (editorPane ref app1 unblocked tags edResps)
-    landHeldTabUi ref (gridResp >>= pgrDropTarget)
+    dropTarget <- treeEditorGrid ref workspaceRect unblocked (treePane ref app1 unblocked treeResp) (editorPane ref app1 unblocked tags edResps)
+    landHeldTabUi ref dropTarget
     app2 <- readApp ref
 
     scope $ liftIO (readIORef treeResp) >>= traverse_ (`contextMenu` treeMenu ref app2)
@@ -99,7 +92,7 @@ appView ref = do
     statusBar =<< readApp ref
     scope $ for_ (appTabDrag app2) $ \h ->
       when (isNothing (htDrop h)) $
-        tabGhost h (appDocs app2) (gridResp >>= pgrDropTarget)
+        tabGhost h (appDocs app2) dropTarget
     pure (editorSig app2)
 
   appP <- readApp ref
@@ -127,21 +120,20 @@ appView ref = do
   appEnd <- readApp ref
   when (chromeSig appEnd /= chromeSig app0 || editorSig appEnd /= drawn) requestFrame
 
-treePane :: IORef App -> App -> Bool -> IORef (Maybe Response) -> PaneGridCtx -> NanoUI PaneView
-treePane ref app1 unblocked respRef pctx = do
+treePane :: IORef App -> App -> Bool -> IORef (Maybe Response) -> Rect -> NanoUI ()
+treePane ref app1 unblocked respRef treeRect = do
   (resp, ft, opened, asked, switchWorkspace) <-
     fileTreePanel
-      (paneDragHandle pctx)
+      (\lay body -> withCursorShape UiCursorGrab (rowWith lay body))
+      treeRect
       (isJust (edVim (appEditor app1)))
       (appTreeFocus app1 && not (appBarFocus app1) && unblocked)
       (appPath app1)
       (appTree app1)
   liftIO (writeIORef respRef (Just resp))
-  let Rect _ _ treeW _ = pgcRect pctx
   modifyApp ref $ \a ->
     a
       { appTree = ft
-      , appLayout = if treeW > 0 then (appLayout a) {layoutTreeWidth = treeW} else appLayout a
       , appTreeFocus = appTreeFocus a || ftPressed ft
       , appBarFocus = appBarFocus a && not (ftPressed ft)
       }
@@ -152,16 +144,18 @@ treePane ref app1 unblocked respRef pctx = do
     if shifted then openFile ref Nothing path else openHere ref path
   for_ asked (queueVimRequest ref)
   unless (null asked) requestFrame
-  pure (PaneView (rootName ft) False)
 
-editorPane :: IORef App -> App -> Bool -> Tags -> IORef [(Word64, Response)] -> Word64 -> PaneGridCtx -> NanoUI PaneView
-editorPane ref app1 unblocked tags respRef pid pctx =
+editorPane :: IORef App -> App -> Bool -> Tags -> IORef [(Word64, Response)] -> Word64 -> Rect -> NanoUI ()
+editorPane ref app1 unblocked tags respRef pid pRect =
   columnWith (grow . gap 0 . padAll 0) $ do
     -- Scope the optional tab strip so editor widget IDs stay stable when tabs appear/disappear.
-    scope $ do
+    hasTabs <- scope $ do
       appTabs <- readApp ref
-      for_ (paneOf pid appTabs) $ \pt ->
-        when (length (paneDocs pt) > 1 || not (null (appPanes appTabs))) (docTabs ref pid (pid == appPaneKey appTabs) pt (pgcRect pctx))
+      case paneOf pid appTabs of
+        Just pt | length (paneDocs pt) > 1 || not (null (appPanes appTabs)) -> do
+          docTabs ref pid (pid == appPaneKey appTabs) pt pRect
+          pure True
+        _ -> pure False
     beforePress <- readApp ref
     inp <- askInput
     for_ (paneOf pid beforePress) $ \pt ->
@@ -169,7 +163,7 @@ editorPane ref app1 unblocked tags respRef pid pctx =
         ( pid /= appPaneKey beforePress
             && isJust (docMarkdownPreviewOf (paneFront pt))
             && pressedIn MouseLeft inp
-            && rectContains (pgcRect pctx) (inputMousePos inp)
+            && rectContains pRect (inputMousePos inp)
         )
         (modifyApp ref (focusPane pid))
     appNow <- readApp ref
@@ -183,27 +177,27 @@ editorPane ref app1 unblocked tags respRef pid pctx =
           wantFocus = focused && not isPreview && not (appBarFocus app1) && not (appTreeFocus app1) && unblocked
           marks = if focused then findMarks appNow else (B.Matching False False, "")
           diags = if focused then diagnosticSpans appNow else []
+          tabH = if hasTabs then 34 else 0
+          edRect = Rect (rectX pRect) (rectY pRect + tabH) (rectW pRect) (max 1 (rectH pRect - tabH))
       when
         ( not isPreview
             && appRequestMarkdownPreview appNow == Just (docKey doc)
             && isNothing (findMarkdownPreview (docKey doc) appNow)
-        ) $ do
-          when (pgcMaximized pctx) (pgcRestore pctx)
-          previewPaneKey <- pgcSplit pctx AxisV
-          let previewDoc = Doc (appNextKey appNow) ed0 Nothing (docFormat doc) (Just (docKey doc))
-          modifyApp ref $ \a ->
-            a
-              { appNextKey = appNextKey a + 1
-              , appPanes = S.Pane previewPaneKey previewDoc [] [] : appPanes a
-              , appRequestMarkdownPreview = Nothing
-              , appMarkdownPreview = True
-              }
+        ) $ modifyApp ref $ \a ->
+          let (previewPaneKey, a1) = splitEditorPane pid AxisV False a
+              previewDoc = Doc (appNextKey a1) ed0 Nothing (docFormat doc) (Just (docKey doc))
+           in a1
+                { appNextKey = appNextKey a1 + 1
+                , appPanes = S.Pane previewPaneKey previewDoc [] [] : appPanes a1
+                , appRequestMarkdownPreview = Nothing
+                , appMarkdownPreview = True
+                }
       (mResp, ed, caret) <- case docMarkdownPreviewOf doc of
         Just previewSource -> do
           markdownPreview ref previewSource ed0
           pure (Nothing, ed0, Rect 0 0 0 0)
         Nothing -> do
-          (resp, updated, caretRect') <- editorView (docKey doc) focused wantFocus marks diags (otherWords tags appNow) ed0
+          (resp, updated, caretRect') <- editorView edRect (docKey doc) focused wantFocus marks diags (otherWords tags appNow) ed0
           pure (Just resp, updated, caretRect')
       for_ mResp $ \resp -> liftIO (modifyIORef' respRef (++ [(pid, resp)]))
       when (not isPreview && any (not . null . vimRequests) (edVim ed)) requestFrame
@@ -216,11 +210,6 @@ editorPane ref app1 unblocked tags respRef pid pctx =
                 , appTreeFocus = appTreeFocus a' && not (edPressed ed)
                 }
       when (focused && not isPreview) (hoverPopup ref caret)
-    appClosed <- readApp ref
-    when (appClosePane appClosed == Just pid) $ do
-      pgcClose pctx
-      modifyApp ref (\a -> a {appClosePane = Nothing})
-    pure (PaneView (maybe T.empty (docName . paneFront) (paneOf pid appNow)) False)
 
 unsavedModal :: IORef App -> App -> NanoUI ()
 unsavedModal ref app = do
@@ -254,7 +243,7 @@ hoverPopup ref caret = do
         for_ shown $ \case
           TipDoc doc ->
             scrollConfigured bareScroll (fillW . padXY 4 2) $
-              void (markdownConfigured (appMarkdownLayout a) (codeColoured hoverSize (edLang (appEditor a))) {mdText = fontSize hoverSize} doc)
+              void (markdownConfigured (appMarkdownLayout a) (codeColoured (appMarkdownCodeCache a) hoverSize (edLang (appEditor a))) {mdText = fontSize hoverSize} doc)
           TipDiagnostics ds ->
             scrollConfigured bareScroll (padXY 4 2 . tight . gap 10 . fillW) $
               sequence_ (intercalate [separator] (map ((: []) . diagnosticTip hoverSize) ds))
@@ -272,20 +261,21 @@ diagnosticTip size d =
       Nothing -> t
       Just (c, rest) -> T.cons (toUpper c) rest
 
-codeColoured :: Float -> Lang -> MarkdownConfig
-codeColoured codeSize lang =
+codeColoured :: IORef (Map (Text, Text) [Inline]) -> Float -> Lang -> MarkdownConfig
+codeColoured codeCache codeSize lang =
   defaultMarkdownConfig
     { mdBlock = \own -> \case
         CodeBlock info code ->
           let name = T.takeWhile (not . isSpace) info
               fenced = if T.null name then lang else fromMaybe plainText (languageNamed name)
-           in Nothing <$ codeBlock codeSize name fenced code
+           in Nothing <$ codeBlock codeCache codeSize name fenced code
         b -> own b
     }
 
-codeBlock :: Float -> Text -> Lang -> Text -> NanoUI ()
-codeBlock codeSize name lang code = do
+codeBlock :: IORef (Map (Text, Text) [Inline]) -> Float -> Text -> Lang -> Text -> NanoUI ()
+codeBlock codeCache codeSize name lang code = do
   theme <- uiTheme
+  pieces <- cachedCodePieces codeCache lang code
   let copyBtn =
         whenM (styled subtle (buttonWith (padXY 6 1 . fontSize (max 10 (codeSize * 0.8))) "Copy")) $
           void (setClipboard code)
@@ -293,22 +283,34 @@ codeBlock codeSize name lang code = do
     panelWith (padXY 10 8 . gap 6 . fillW) $
       if T.null name
         then rowWith (tight . fillW . gap 8 . itemsStart) $ do
-          void (richTextWith (tight . grow . fontMono . fontSize codeSize) (codePieces lang code))
+          void (richTextWith (tight . grow . fontMono . fontSize codeSize) pieces)
           copyBtn
         else do
           scope $ rowWith (tight . fillW . itemsCenter . justifyBetween) $ do
             labelWith (tight . fontMuted . fontSize (max 10 (codeSize * 0.8))) name
             copyBtn
-          void (richTextWith (tight . fillW . fontMono . fontSize codeSize) (codePieces lang code))
+          void (richTextWith (tight . fillW . fontMono . fontSize codeSize) pieces)
+
+cachedCodePieces :: IORef (Map (Text, Text) [Inline]) -> Lang -> Text -> NanoUI [Inline]
+cachedCodePieces cacheRef lang code = liftIO $ do
+  m <- readIORef cacheRef
+  let k = (langName lang, code)
+  case Map.lookup k m of
+    Just pieces -> pure pieces
+    Nothing -> do
+      let pieces = codePieces lang code
+          m' = if Map.size m >= 512 then Map.singleton k pieces else Map.insert k pieces m
+      writeIORef cacheRef m'
+      pure pieces
 
 markdownPreview :: IORef App -> Int -> Editor -> NanoUI ()
 markdownPreview ref key ed = do
+  app <- readApp ref
   let buf = edBuffer ed
-      bufferText = Rope.toText (B.bufRope buf)
       sz = edFontSize ed
-      cfg = (codeColoured sz (edLang ed)) {mdText = fontSize sz}
-  (source, doc) <- cachedMarkdown ref key (B.bufVersion buf) bufferText
-  blocks <- appMarkdownLayout <$> readApp ref
+      cfg = (codeColoured (appMarkdownCodeCache app) sz (edLang ed)) {mdText = fontSize sz}
+  (source, doc) <- cachedMarkdown ref key (B.bufVersion buf) (Rope.toText (B.bufRope buf))
+  let blocks = appMarkdownLayout app
   styled (pageColor colPreview) $
     if T.null (T.strip source)
       then scrollWith (grow . fillW . padXY 20 14) $
@@ -397,96 +399,116 @@ reloadConfig ref = do
       for_ reading (takeReading ref)
 
 --------------------------------------------------------------------------------
--- Nested pane grids
+-- Zero-lag split grids
 --------------------------------------------------------------------------------
 
-dividerW, paneSpacing, paneLeeway :: Float
-dividerW = paneSpacing + 2 * paneLeeway
-paneSpacing = 1
-paneLeeway = 2
-
-treeEditorGrid ::
-  IORef App ->
-  (PaneGridCtx -> NanoUI PaneView) ->
-  (Word64 -> PaneGridCtx -> NanoUI PaneView) ->
-  NanoUI (Maybe PaneGridResponse)
-treeEditorGrid ref treePaneView editorPaneView = do
-  winW <- windowWidth
-  border <- windowBorderFor <$> askWindow
+treeEditorGrid :: IORef App -> Rect -> Bool -> (Rect -> NanoUI ()) -> (Word64 -> Rect -> NanoUI ()) -> NanoUI (Maybe SplitDrop)
+treeEditorGrid ref area unblocked treePaneView editorPaneView = do
+  inp <- askInput
   app <- readApp ref
-  innerResp <- liftIO (newIORef Nothing)
-  let start = G.Split treeEditorSplit AxisV (treeShare (winW - 2 * border) (layoutTreeWidth (appLayout app))) (G.Pane treePaneId) (G.Pane editorPaneId)
-      editorHost pctx = do
-        if appTreeShown app
-          then when (pgcMaximized pctx) (pgcRestore pctx)
-          else unless (pgcMaximized pctx) (pgcMaximize pctx)
-        resp <- editorGrid editorPaneView
-        liftIO (writeIORef innerResp (Just resp))
-        pure (PaneView "" False)
-  outerResp <-
-    styled paneChrome $
-      paneGrid
-        defaultPaneGridConfig
-          { pgSpacing = paneSpacing
-          , pgMinSize = minTreeWidth
-          , pgLeeway = paneLeeway
-          , pgPreserveDragSize = True
-          , pgFixedPanes = (== treePaneId)
-          , pgTree = InitialTree (layoutOuterGrid (appLayout app) <|> Just start)
-          , pgFocusable = False
-          , pgViewPane = \pid pctx -> if pid == treePaneId then treePaneView pctx else editorHost pctx
-          }
-  for_ (pgrTree outerResp) $ \gridTree ->
-    modifyApp ref (\a -> a {appLayout = (appLayout a) {layoutOuterGrid = Just gridTree}})
-  liftIO (readIORef innerResp)
+  if not (appTreeShown app)
+    then do
+      case appSplitDrag app of
+        SplitDragOuterDivider -> modifyApp ref (\a -> a {appSplitDrag = SplitDragNone})
+        SplitDragTreeHeader {} -> modifyApp ref (\a -> a {appSplitDrag = SplitDragNone})
+        _ -> pure ()
+      editorGrid ref area unblocked editorPaneView
+    else do
+      let mouse@(V2 mx my) = inputMousePos inp
+          released = releasedIn MouseLeft inp || not (heldIn MouseLeft inp)
+          (ax, treeFirst, savedRatio) = outerOrientation (layoutOuterGrid (appLayout app))
+          treeW0 = layoutTreeWidth (appLayout app)
+          (treeRect, divRect, edRect, dA0, ratio) = outerLayout area ax treeFirst treeW0 savedRatio
+          syncedNode = outerGridNode ax treeFirst ratio
+          headerDragRect = Rect (rectX treeRect) (rectY treeRect) (max 0 (rectW treeRect - 30)) 33
+      when (layoutOuterGrid (appLayout app) /= Just syncedNode) $
+        modifyApp ref (\a -> a {appLayout = (appLayout a) {layoutOuterGrid = Just syncedNode}})
+      when (unblocked && pressedIn MouseLeft inp && appSplitDrag app == SplitDragNone) $
+        if rectContains divRect mouse
+          then modifyApp ref (\a -> a {appSplitDrag = SplitDragOuterDivider})
+          else when (rectContains headerDragRect mouse) $
+            modifyApp ref (\a -> a {appSplitDrag = SplitDragTreeHeader mouse False})
+      appDrag <- readApp ref
+      (treeRect', edRect', dA', dropOverlay) <- case appSplitDrag appDrag of
+        SplitDragOuterDivider
+          | not unblocked || released ->
+              (treeRect, edRect, dA0, Nothing) <$ (modifyApp ref (\a -> a {appSplitDrag = SplitDragNone}) >> requestFrame)
+          | otherwise -> do
+              let (dA, rNew) = dragSplit ax area minTreeWidth minTreeWidth mouse
+                  usable = max 0 ((if ax == AxisV then rectW area else rectH area) - dividerW)
+                  dTree = if treeFirst then dA else max 0 (usable - dA)
+                  (tR, _, eR, dA1, _) = outerLayout area ax treeFirst dTree rNew
+              modifyApp ref $ \a ->
+                a {appLayout = (appLayout a) {layoutTreeWidth = if ax == AxisV then dTree else treeW0, layoutOuterGrid = Just (outerGridNode ax treeFirst rNew)}}
+              requestFrame
+              pure (tR, eR, dA1, Nothing)
+        SplitDragTreeHeader (V2 px py) moved0
+          | not unblocked ->
+              (treeRect, edRect, dA0, Nothing) <$ modifyApp ref (\a -> a {appSplitDrag = SplitDragNone})
+          | released -> do
+              let moved = moved0 || (mx - px) * (mx - px) + (my - py) * (my - py) >= 25
+              when moved $ do
+                let (dropAx, dropFirst, _) = outerDropTarget area treeW0 mouse
+                    (_, _, _, _, dropRatio) = outerLayout area dropAx dropFirst treeW0 0.3
+                modifyApp ref (\a -> a {appLayout = (appLayout a) {layoutOuterGrid = Just (outerGridNode dropAx dropFirst dropRatio)}})
+                requestFrame
+              modifyApp ref (\a -> a {appSplitDrag = SplitDragNone})
+              pure (treeRect, edRect, dA0, Nothing)
+          | otherwise -> do
+              let moved = moved0 || (mx - px) * (mx - px) + (my - py) * (my - py) >= 25
+                  (_, _, dropRect) = outerDropTarget area treeW0 mouse
+              when (moved /= moved0) $ modifyApp ref (\a -> a {appSplitDrag = SplitDragTreeHeader (V2 px py) moved})
+              pure (treeRect, edRect, dA0, if moved then Just dropRect else Nothing)
+        _ -> pure (treeRect, edRect, dA0, Nothing)
+      appNow <- readApp ref
+      let draggingDiv = appSplitDrag appNow == SplitDragOuterDivider
+          treeCell = withKey treePaneId $ clipBox (grow . gap 0 . padAll 0) (treePaneView treeRect')
+          edCell = withKey editorPaneId $ clipBox (grow . gap 0 . padAll 0) (editorGrid ref edRect' unblocked editorPaneView)
+      dropRes <- styled paneChrome $
+        if treeFirst
+          then snd <$> renderSplit ax dA' draggingDiv treeCell edCell
+          else fst <$> renderSplit ax dA' draggingDiv edCell treeCell
+      for_ dropOverlay $ \z -> scope (drawDragGhost mouse (rootName (appTree appNow)) (Just z))
+      pure dropRes
 
-treeEditorSplit :: Word64
-treeEditorSplit = 3
+editorGrid :: IORef App -> Rect -> Bool -> (Word64 -> Rect -> NanoUI ()) -> NanoUI (Maybe SplitDrop)
+editorGrid ref area unblocked editorPaneView = do
+  inp <- askInput
+  app0 <- readApp ref
+  let mouse = inputMousePos inp
+      released = releasedIn MouseLeft inp || not (heldIn MouseLeft inp)
+      grid0 = if null (appPanes app0) then G.Pane (appPaneKey app0) else appEditorGrid app0
+      (_, divs0) = layoutSplitTree minTreeWidth grid0 area
+  when (unblocked && pressedIn MouseLeft inp && appSplitDrag app0 == SplitDragNone) $
+    for_ (find (flip rectContains mouse . divBand) divs0) $ \d ->
+      modifyApp ref (\a -> a {appSplitDrag = SplitDragInnerDivider (divId d)})
+  app1 <- readApp ref
+  grid1 <- case appSplitDrag app1 of
+    SplitDragInnerDivider sid
+      | not unblocked || released ->
+          grid0 <$ (modifyApp ref (\a -> a {appSplitDrag = SplitDragNone}) >> requestFrame)
+      | Just d <- find ((== sid) . divId) divs0 -> do
+          let (_, rNew) = dragSplit (divAxis d) (divRegion d) (divMinA d) (divMinB d) mouse
+              g' = setSplitRatio sid rNew grid0
+          modifyApp ref (\a -> a {appEditorGrid = g'})
+          requestFrame
+          pure g'
+      | otherwise -> grid0 <$ modifyApp ref (\a -> a {appSplitDrag = SplitDragNone})
+    _ -> pure grid0
+  let (paneRects, divs) = layoutSplitTree minTreeWidth grid1 area
+      draggingSid = case appSplitDrag app1 of SplitDragInnerDivider s -> s; _ -> 0
+      renderNode = \case
+        G.Pane pid -> withKey pid $ clipBox (grow . gap 0 . padAll 0) (editorPaneView pid (Map.findWithDefault area pid paneRects))
+        G.Split sid ax _ a b ->
+          let dA = maybe 0 divExtent (find ((== sid) . divId) divs)
+           in withKey sid $ void (renderSplit ax dA (draggingSid == sid) (renderNode a) (renderNode b))
+        G.PaneTabs _ _ act -> renderNode (G.Pane act)
+  styled paneChrome (renderNode grid1)
+  appAfter <- readApp ref
+  pure $ case appTabDrag appAfter of
+    Just h | isNothing (htDrop h) -> resolvePaneDrop area paneRects (htPos h)
+    _ -> Nothing
 
-editorGrid :: (Word64 -> PaneGridCtx -> NanoUI PaneView) -> NanoUI PaneGridResponse
-editorGrid editorPaneView =
-  styled paneChrome $
-    paneGrid
-      defaultPaneGridConfig
-        { pgSpacing = paneSpacing
-        , pgMinSize = minTreeWidth
-        , pgLeeway = paneLeeway
-        , pgPreserveDragSize = True
-        , pgTree = InitialTree (Just (G.Pane editorPaneId))
-        , pgFocusable = False
-        , pgViewPane = editorPaneView
-        }
-
-tabGhost :: HeldTab -> [Doc] -> Maybe PaneGridDrop -> NanoUI ()
-tabGhost held docs target = do
-  theme <- uiTheme
-  fm <- uiFontMetrics
-  let V2 mx my = htPos held
-      accent = themeAccent theme
-      zone = pgdRect <$> target
-      ghost = Rect (mx + 12) (my + 12) 124 28
-      title = maybe "Untitled" (T.take 14 . docName) (find ((== htDoc held) . docKey) docs)
-      version = contentKeyOf [keyPart title, keyPart (mx, my), keyPart (rectParts <$> zone)]
-   in void $
-        drawingVersioned version (pinAt 0 0 . grow . pointer PointerPass) $ \_ ->
-          smallArrayFromList $
-            maybe [] (\z -> [FillRect z (withAlpha accent 0.12), StrokeRoundedRect z 2 1 (withAlpha accent 0.75)]) zone
-              <> [ FillRoundedRect ghost 4 (withAlpha colMenu 0.94)
-                 , StrokeRoundedRect ghost 4 1 (withAlpha accent 0.7)
-                 , DrawTextStyled
-                     (mx + 20)
-                     (my + 12 + (28 - fmLineHeight fm) / 2)
-                     (TextFont 0 FontRegular WeightSemiBold FontStyleNormal DecorationNone False)
-                     title
-                     (styleFg (themePanel theme))
-                 ]
-
-rectParts :: Rect -> (Float, Float, Float, Float)
-rectParts (Rect x y w h) = (x, y, w, h)
-
-treeShare :: Float -> Float -> Float
-treeShare usable treeW
-  | room <= 0 = 0.5
-  | otherwise = treeW / room
-  where
-    room = usable - dividerW
+tabGhost :: HeldTab -> [Doc] -> Maybe SplitDrop -> NanoUI ()
+tabGhost held docs target =
+  drawDragGhost (htPos held) (maybe "Untitled" docName (find ((== htDoc held) . docKey) docs)) (sdRect <$> target)

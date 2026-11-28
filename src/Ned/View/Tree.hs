@@ -5,7 +5,6 @@ module Ned.View.Tree
 
 import Control.Monad (void, when)
 import Data.ByteString (ByteString)
-import Data.Maybe (fromMaybe)
 import Data.Primitive.SmallArray (SmallArray, indexSmallArray, sizeofSmallArray, smallArrayFromList)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -20,12 +19,13 @@ import System.FilePath (equalFilePath)
 
 fileTreePanel ::
   ((Layout -> Layout) -> NanoUI Bool -> NanoUI Bool) ->
+  Rect ->
   Bool ->
   Bool ->
   Maybe FilePath ->
   FileTree ->
   NanoUI (Response, FileTree, Maybe FilePath, [Request], Bool)
-fileTreePanel header vim wantFocus current ft0 =
+fileTreePanel header treeRect vim wantFocus current ft0 =
   columnWith (tight . gap 0 . fillW . fillH) $ do
     -- Fixed 33 px height puts the tree header separator at y=65, flush with the 34 px TabContained bottom rule.
     switchClicked <-
@@ -41,7 +41,8 @@ fileTreePanel header vim wantFocus current ft0 =
         tooltip resp "Open Workspace\x2026 (Ctrl+Shift+W)"
         pure (respClicked resp)
     separator
-    (resp, ft1, opened, asked) <- treeRows vim wantFocus current ft0
+    let rowsRect = Rect (rectX treeRect) (rectY treeRect + 34) (rectW treeRect) (max 1 (rectH treeRect - 34))
+    (resp, ft1, opened, asked) <- treeRows rowsRect vim wantFocus current ft0
     pure (resp, ft1, opened, asked, switchClicked)
 
 switchWorkspaceIcon :: Svg
@@ -53,11 +54,10 @@ switchWorkspaceIcon =
           ByteString
       )
 
-treeRows :: Bool -> Bool -> Maybe FilePath -> FileTree -> NanoUI (Response, FileTree, Maybe FilePath, [Request])
-treeRows vim wantFocus current ft0 = do
+treeRows :: Rect -> Bool -> Bool -> Maybe FilePath -> FileTree -> NanoUI (Response, FileTree, Maybe FilePath, [Request])
+treeRows rect vim wantFocus current ft0 = do
   wid <- nextId
   lineH <- rowHeight <$> uiFontMetrics
-  rect <- fromMaybe (Rect 0 0 defaultTreeWidth 600) <$> lastRect wid
 
   when wantFocus (holdFocus wid)
   tf <- treeFrame vim wantFocus rect lineH ft0

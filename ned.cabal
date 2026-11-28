@@ -83,6 +83,7 @@ library
         Ned.View.Workspace
         Ned.View.Code
         Ned.View.Editor
+        Ned.View.SplitGrid
         Ned.View.Tree
         Ned.View.Picker
         Ned.View.Chrome
@@ -130,6 +131,7 @@ test-suite ned-test
     build-depends:
         base,
         bytestring,
+        containers,
         directory,
         filepath,
         ned,

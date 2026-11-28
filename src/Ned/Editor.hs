@@ -3,6 +3,7 @@ module Ned.Editor
   ( editorFrame
   , EditorFrame (..)
   , Editor (..)
+  , lexCacheFor
   , newEditor
   , revealCaret
   , defaultFontSize
@@ -15,6 +16,7 @@ module Ned.Editor
 
 import Control.Monad (when)
 import Data.Bifunctor (first)
+import qualified Data.IntMap.Strict as IM
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import NanoUI
 import NanoUI.Input (inputKeysElem)
@@ -160,7 +162,7 @@ editorFrame focused others rect cellW fm ed0 = do
 
   when autoScrolling (wakeAfter 0.03)
 
-  let lexCache@(_, _, lexStart) = lexCacheFor ed0 buf0 buf2 (floor scrollY3)
+  let (lexStart, lexCache) = lexCacheFor ed0 buf0 buf2 (floor scrollY3)
       epoch = if caretMoved || drag1 /= DragNone then now else edBlinkEpoch ed0
       phase = floor ((now - epoch) / blinkPeriod) :: Int
       steady = isJust vim2
@@ -197,24 +199,38 @@ editorFrame focused others rect cellW fm ed0 = do
 -- Lexer cache
 --------------------------------------------------------------------------------
 
--- | Advance or recompute the lexer state at @firstLine@ (looking back at most 500 lines on jumps).
-lexCacheFor :: Editor -> Buffer -> Buffer -> Int -> (Int, Int, LexState)
+-- | Advance or recompute the lexer state at @firstLine@ using periodic checkpoints
+-- so backward scrolls and bottom-anchored vertical resizes avoid re-lexing 500 lines.
+lexCacheFor :: Editor -> Buffer -> Buffer -> Int -> (LexState, (Int, IM.IntMap LexState))
 lexCacheFor ed before after firstLine
-  | stateless = (version, firstLine, LexNormal)
-  | usable && cLine <= firstLine = (version, firstLine, advance cLine cState firstLine)
-  | otherwise = (version, firstLine, advance (max 0 (firstLine - lookBack)) LexNormal firstLine)
+  | stateless = (LexNormal, (version, IM.empty))
+  | Just (cpLine, cpState) <- IM.lookupLE firstLine validCps
+  , firstLine - cpLine <= 4 * lookBack =
+      if cpLine == firstLine
+        then (cpState, (version, validCps))
+        else let (st', cps') = advance cpLine cpState firstLine validCps in (st', (version, trim cps'))
+  | otherwise =
+      let start = max 0 (firstLine - lookBack)
+          (st', cps') = advance start LexNormal firstLine (IM.insert start LexNormal validCps)
+       in (st', (version, trim cps'))
   where
     lang = edLang ed
     stateless = isNothing (langBlockComment lang) && null (langMultiStrings lang) && not (langStringGaps lang)
     version = B.bufVersion after
-    (cVersion, cLine, cState) = edLexCache ed
+    (cVersion, cCps) = edLexCache ed
     editLine = minimum [B.lineOf b o | b <- [before, after], o <- [B.bufCursor b, B.bufAnchor b]]
-    usable =
-      cVersion >= 0
-        && firstLine - cLine <= 4 * lookBack
-        && (cVersion == version || (cVersion == B.bufVersion before && editLine > cLine))
+    validCps
+      | cVersion < 0 = IM.empty
+      | cVersion == version = cCps
+      | cVersion == B.bufVersion before = fst (IM.split editLine cCps)
+      | otherwise = IM.empty
     lookBack = 500
-    advance !ln !st !to
-      | ln >= to = st
-      | B.isLongLine after ln = advance (ln + 1) st to
-      | otherwise = advance (ln + 1) (lexState lang st (B.lineText after ln)) to
+    advance !ln !st !to !cps
+      | ln >= to = (st, IM.insert to st cps)
+      | otherwise =
+          let !cps1 = if ln `rem` 32 == 0 then IM.insert ln st cps else cps
+              !st1 = if B.isLongLine after ln then st else lexState lang st (B.lineText after ln)
+           in advance (ln + 1) st1 to cps1
+    trim cps
+      | IM.size cps <= 256 = cps
+      | otherwise = IM.filterWithKey (\k _ -> abs (k - firstLine) <= 4096) cps

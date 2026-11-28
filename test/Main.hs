@@ -8,7 +8,9 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.Char (toLower)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import qualified Data.IntMap.Strict as IM
 import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -16,14 +18,15 @@ import qualified Data.Text.IO as TIO
 import qualified Data.Text.NanoRope.Measured as Rope
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import NanoUI (Theme (..))
+import NanoUI (Rect (..), Theme (..), V2 (..))
 import NanoUI.Themes (tomorrowNightMinDarkTheme)
+import NanoUI.Widgets.Custom (DrawOp (..))
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
 import Ned.App.Commands (PaletteCommand (..), commandPaletteCommands)
 import Ned.App.Layout (loadLayout, saveLayout)
 import Ned.App.State (App (appEditor, appLayout, appPath, appStatus, appTree, appTreeShown, appWorkspaceHistory), WindowLayout (..), newApp, openDirectoryPath, openSettingsFilePath, removeWorkspaceFromHistory)
 import Ned.App.Workspace
-import Ned.Editor (Editor (edBuffer))
+import Ned.Editor (Editor (edBuffer, edLexCache), lexCacheFor, newEditor)
 import qualified Ned.FileTree as FT
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
@@ -37,6 +40,8 @@ import qualified Ned.Lsp as Lsp
 import Ned.Picker (Item (..), Source (..), fileSource, grepSource, relative)
 import Ned.Picker.Grep (grepHit)
 import Ned.Theme (languageTint, vimModeColor)
+import Ned.View.Code (Grid (..), codeOps)
+import Ned.View.SplitGrid (SplitDrop (..), closePaneIn, dividerW, layoutSplitTree, outerDropTarget, outerGridNode, outerLayout, outerOrientation, resolvePaneDrop, setSplitRatio, splitPaneIn)
 import System.Directory (createDirectoryIfMissing, findExecutable, getTemporaryDirectory, removeFile, removePathForcibly)
 import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
@@ -376,6 +381,57 @@ runTests = do
     "dhall keywordSource completes types and builtins"
     True
     (Candidate "Natural" "type" `elem` keywordSource dh "Nat" && Candidate "Natural/fold" "builtin" `elem` keywordSource dh "Nat")
+
+  -- Lexer checkpoint cache & backward vertical growth ------------------------
+  let commentLine i = case i `mod` 40 of
+        10 -> "{- open outer comment"
+        20 -> "{- nested comment"
+        25 -> "-} back to depth 1"
+        35 -> "-} back to normal"
+        _ -> "line" <> T.pack (show i) <> " = " <> T.pack (show i)
+      lexBuf = B.fromText (T.unlines (map commentLine [0 :: Int .. 199]))
+      refState target = foldl' (\st ln -> lexState hs st (B.lineText lexBuf ln)) LexNormal [0 .. target - 1]
+      (lexEdFinal, gotStates) =
+        foldl'
+          (\(ed, acc) ln -> let (st, lc') = lexCacheFor ed lexBuf lexBuf ln in (ed {edLexCache = lc'}, (ln, st) : acc))
+          (newEditor hs lexBuf, [])
+          [0, 15, 45, 110, 175, 160, 140, 95, 32, 22, 12, 0, 185, 63]
+  forM_ gotStates $ \(ln, st) -> check ("lexCacheFor line " <> show ln) (refState ln) st
+  check "lexCacheFor populates sparse checkpoints" True (IM.size (snd (edLexCache lexEdFinal)) >= 5)
+  check "lexCacheFor invalidates on buffer edit" (LexBlock 1) (fst (lexCacheFor lexEdFinal lexBuf (B.insertText "{- " lexBuf) 5))
+
+  -- Code rendering: bold run batching and right-edge stability ---------------
+  let gridWith boldRuns firstCol lastCol = Grid 0 8 14 firstCol lastCol boldRuns
+      opTexts ops = [txt | DrawTextStyled _ _ _ txt _ <- ops]
+      boldSpans = [Span 6 TokType, Span 1 TokPlain, Span 8 TokFunction]
+      boldLine = "Widget runPanel"
+  check "codeOps batches bold ASCII runs when gridBoldRuns is True" ["Widget", "runPanel"] (opTexts (codeOps (gridWith True 0 20) 0 boldLine boldSpans))
+  check "codeOps splits bold tokens per char when gridBoldRuns is False" 14 (length (opTexts (codeOps (gridWith False 0 20) 0 boldLine boldSpans)))
+  check "codeOps skips left-clipped tokens and preserves normal right-straddling tokens" ["runPanel"] (opTexts (codeOps (gridWith True 7 10) 0 boldLine boldSpans))
+  check "codeOps coarsely slices >128-char tokens at 64-cell boundary" [T.replicate 64 "a"] (opTexts (codeOps (gridWith True 0 30) 0 (T.replicate 200 "a") [Span 200 TokPlain]))
+
+  -- Zero-lag split grid geometry ---------------------------------------------
+  let areaWide = Rect 1 32 1200 700
+      areaNarrow = Rect 1 32 800 700
+      (tL1, dL1, eL1, _, rL1) = outerLayout areaWide AxisV True 240 0.2
+      (tL2, _, eL2, _, _) = outerLayout areaNarrow AxisV True 240 rL1
+      (tR1, dR1, eR1, _, rR1) = outerLayout areaWide AxisV False 240 0.8
+      (tR2, _, eR2, _, _) = outerLayout areaNarrow AxisV False 240 rR1
+  check "outerLayout left pins tree width across window resize" (240, 240) (rectW tL1, rectW tL2)
+  check "outerLayout left partitions full area contiguously" (1, rectX dL1, rectX eL1, 1201) (rectX tL1, rectX tL1 + rectW tL1, rectX dL1 + rectW dL1, rectX eL1 + rectW eL1)
+  check "outerLayout left shrinks editor width with window" (1200 - 240 - dividerW, 800 - 240 - dividerW) (rectW eL1, rectW eL2)
+  check "outerLayout right pins tree width across window resize" (240, 240) (rectW tR1, rectW tR2)
+  check "outerLayout right partitions full area contiguously" (1, rectX dR1, rectX tR1, 1201) (rectX eR1, rectX eR1 + rectW eR1, rectX dR1 + rectW dR1, rectX tR1 + rectW tR1)
+  check "outerLayout right updates editor width with window" (800 - 240 - dividerW) (rectW eR2)
+  check "outerOrientation round-trips outerGridNode" (AxisV, False, rR1) (outerOrientation (Just (outerGridNode AxisV False rR1)))
+  check "outerDropTarget detects right and top edges" ((AxisV, False), (AxisH, True)) (let (a1, f1, _) = outerDropTarget areaWide 240 (V2 1150 350); (a2, f2, _) = outerDropTarget areaWide 240 (V2 600 40) in ((a1, f1), (a2, f2)))
+  let splitTree = splitPaneIn 1 10 AxisV False 2 (Pane 1)
+      (paneRegs, splitDivs) = layoutSplitTree FT.minTreeWidth splitTree areaWide
+      (paneRegs70, _) = layoutSplitTree FT.minTreeWidth (setSplitRatio 10 0.7 splitTree) areaWide
+  check "layoutSplitTree produces both panes and one divider" (2, 1) (Map.size paneRegs, length splitDivs)
+  check "setSplitRatio shifts divider proportion" True (maybe 0 rectW (Map.lookup 1 paneRegs70) > maybe 0 rectW (Map.lookup 1 paneRegs))
+  check "resolvePaneDrop right half of pane 2" (Just (2, AxisV, False)) ((\d -> (sdPane d, sdAxis d, sdOnA d)) <$> resolvePaneDrop areaWide paneRegs (V2 1180 350))
+  check "closePaneIn collapses split to remaining sibling" (Just (Pane 1)) (closePaneIn 2 splitTree)
 
   -- Files --------------------------------------------------------------------
   tmp <- getTemporaryDirectory

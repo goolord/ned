@@ -9,7 +9,9 @@ module Ned.View.Chrome
   , treeMenu
   , docTabs
   , editorBar
+  , editorBarHeight
   , statusBar
+  , statusBarHeight
   ) where
 
 import Control.Monad (unless, void, when)
@@ -253,6 +255,13 @@ paneGesture ref pid = do
 -- Find / go-to-line bar
 --------------------------------------------------------------------------------
 
+editorBarHeight :: Bar -> Float
+editorBarHeight BarNone = 0
+editorBarHeight _ = 39
+
+statusBarHeight :: Float
+statusBarHeight = 30
+
 editorBar :: IORef App -> App -> NanoUI ()
 editorBar ref app = case appBar app of
   BarNone -> pure ()
@@ -261,8 +270,14 @@ editorBar ref app = case appBar app of
     cleared <- liftIO (newIORef False)
     let matching = appFindMatching app
         query0 = appFindText app
-        (activeIdx, total, capped) = B.countMatches 999 matching query0 (edBuffer (appEditor app))
-        countTxt
+        buf = edBuffer (appEditor app)
+        countKey = (appDocKey app, B.bufVersion buf, B.selectionRange buf, matching, query0)
+    (activeIdx, total, capped) <- liftIO $ do
+      (k0, res0) <- readIORef (appFindCountCache app)
+      if k0 == countKey
+        then pure res0
+        else let res = B.countMatches 999 matching query0 buf in res <$ writeIORef (appFindCountCache app) (countKey, res)
+    let countTxt
           | total == 0 = "No matches"
           | Just i <- activeIdx = showT i <> "/" <> showT total <> (if capped then "+" else "")
           | otherwise = showT total <> (if capped then "+" else "")
@@ -326,7 +341,7 @@ editorBar ref app = case appBar app of
     barShell theme body = do
       separator
       let surface = panelStyle (background (lerpColor (themeWindow theme) colBackground 0.55) . borderWidth 0 . cornerRadius 0)
-      styled surface . panelWith (padXY 10 5 . tight . fillW . itemsCenter) $
+      styled surface . panelWith (padXY 10 5 . fixedH 38 . tight . fillW . itemsCenter) $
         rowWith (tight . fillW . gap 8 . itemsCenter . justifyBetween) body
     barBtnFg t = lerpColor (themeMuted t) (styleFg (themePanel t)) 0.45
     barBtnStyle t =
@@ -431,7 +446,7 @@ statusBar app = do
       lineCountTxt =
         let n = B.lineCount buf
          in showT n <> (if n == 1 then " line" else " lines")
-  rowWith (padXY 10 0 . tight . gap 8 . fillW . fixedH 30 . itemsCenter) $ do
+  rowWith (padXY 10 0 . tight . gap 8 . fillW . fixedH statusBarHeight . itemsCenter) $ do
     for_ (edVim ed) $ \v -> do
       let mc = vimModeColor theme (vimMode v)
           pill = panelStyle (background (withAlpha mc 0.16) . borderColor (withAlpha mc 0.42) . borderWidth 1 . cornerRadius 4)

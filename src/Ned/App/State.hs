@@ -10,6 +10,11 @@ module Ned.App.State
   , WindowLayout (..)
   , Pane (..)
   , HeldTab (..)
+  , SplitDrag (..)
+  , SplitDrop (..)
+  , splitPaneIn
+  , closePaneIn
+  , splitEditorPane
   , newApp
   , openPath
   , openSettingsFilePath
@@ -72,10 +77,11 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word64)
-import NanoUI (DragHandle, DragPhase (..), Size (..), Stream, V2 (..), newStream)
+import NanoUI (DragHandle, DragPhase (..), Inline, Rect, Size (..), Stream, V2 (..), newStream)
 import NanoUI.Backend.Sdl (FileDialogId)
 import NanoUI.Markdown (MarkdownCache, MarkdownDoc, newMarkdownCache)
-import NanoUI.Widgets.PaneGrid (GridNode)
+import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode)
+import qualified NanoUI.Widgets.PaneGrid as G (GridNode (..))
 import Ned.App.Workspace
   ( WorkspaceState (..)
   , normalizeWorkspacePath
@@ -147,6 +153,21 @@ data HeldTab = HeldTab
   }
   deriving (Eq)
 
+data SplitDrag
+  = SplitDragNone
+  | SplitDragOuterDivider
+  | SplitDragTreeHeader !V2 !Bool
+  | SplitDragInnerDivider !Word64
+  deriving (Eq, Show)
+
+data SplitDrop = SplitDrop
+  { sdPane :: !Word64
+  , sdAxis :: !GridAxis
+  , sdOnA :: !Bool
+  , sdRect :: !Rect
+  }
+  deriving (Eq, Show)
+
 data App = App
   { appEditor :: !Editor
   , appPath :: !(Maybe FilePath)
@@ -157,7 +178,9 @@ data App = App
   , appNextKey :: !Int
   , appPaneKey :: !Word64
   , appPanes :: ![Pane]
-  , appClosePane :: !(Maybe Word64) -- ^ Pane emptied of tabs, to be closed by its view via 'pgcClose'.
+  , appEditorGrid :: !GridNode
+  , appEditorSeed :: !Word64
+  , appSplitDrag :: !SplitDrag
   , appTabDrag :: !(Maybe HeldTab)
   , appTabGestures :: !(IORef (Map Word64 (DragHandle Int)))
   , appStatus :: !Text
@@ -169,11 +192,13 @@ data App = App
   , appBarFocus :: !Bool
   , appFindText :: !Text
   , appFindMatching :: !B.Matching
+  , appFindCountCache :: !(IORef ((Int, Int, (Int, Int), B.Matching, Text), (Maybe Int, Int, Bool)))
   , appGotoText :: !Text
   , appMarkdownPreview :: !Bool
   , appRequestMarkdownPreview :: !(Maybe Int)
   , appMarkdownPreviewOf :: !(Maybe Int)
   , appMarkdownCache :: !(Map Int (Int, Text, MarkdownDoc)) -- ^ Parsed previews keyed by source tab key.
+  , appMarkdownCodeCache :: !(IORef (Map (Text, Text) [Inline]))
   , appMarkdownLayout :: !MarkdownCache
   , appConfigWatch :: !(Stream FilePath (Int, Maybe Reading))
   , appTagsWatch :: !(Stream FilePath Tags)
@@ -219,6 +244,8 @@ newApp cfg = do
   answers <- newIORef []
   sync <- newLatest
   tabGestures <- newIORef Map.empty
+  findCountCache <- newIORef ((-1, -1, (0, 0), B.Matching False False, ""), (Nothing, 0, False))
+  markdownCodeCache <- newIORef Map.empty
   markdownLayout <- newMarkdownCache
   configWatch <- newStream
   tagsWatch <- newStream
@@ -238,7 +265,9 @@ newApp cfg = do
       , appNextKey = 1
       , appPaneKey = editorPaneId
       , appPanes = []
-      , appClosePane = Nothing
+      , appEditorGrid = G.Pane editorPaneId
+      , appEditorSeed = 3
+      , appSplitDrag = SplitDragNone
       , appTabDrag = Nothing
       , appTabGestures = tabGestures
       , appStatus = "Ready"
@@ -250,11 +279,13 @@ newApp cfg = do
       , appBarFocus = False
       , appFindText = ""
       , appFindMatching = B.Matching False False
+      , appFindCountCache = findCountCache
       , appGotoText = ""
       , appMarkdownPreview = False
       , appRequestMarkdownPreview = Nothing
       , appMarkdownPreviewOf = Nothing
       , appMarkdownCache = Map.empty
+      , appMarkdownCodeCache = markdownCodeCache
       , appMarkdownLayout = markdownLayout
       , appConfigWatch = configWatch
       , appTagsWatch = tagsWatch
@@ -570,17 +601,40 @@ separateMarkdownPreview app = do
 
 closePane :: Word64 -> App -> App
 closePane pid a
-  | null (appPanes a) = refreshMarkdownPreviewState ((newDoc a) {appBefore = []})
+  | null (appPanes a) = refreshMarkdownPreviewState ((newDoc a) {appBefore = [], appEditorGrid = G.Pane (appPaneKey a)})
   | otherwise =
       let a1 = if pid == appPaneKey a then focusBeside pid a else a
           removedSourceKeys = maybe [] (mapMaybe docMarkdownPreviewOf . paneDocs) (paneOf pid a)
-          closed =
-            refreshMarkdownPreviewState $
-              a1
-                { appPanes = filter ((/= pid) . paneKey) (appPanes a1)
-                , appClosePane = Just pid
-                }
+          panes' = filter ((/= pid) . paneKey) (appPanes a1)
+          grid' = fromMaybe (G.Pane (appPaneKey a1)) (closePaneIn pid (appEditorGrid a1))
+          closed = refreshMarkdownPreviewState a1 {appPanes = panes', appEditorGrid = if null panes' then G.Pane (appPaneKey a1) else grid'}
        in closed {appMarkdownCache = foldr Map.delete (appMarkdownCache closed) removedSourceKeys}
+
+closePaneIn :: Word64 -> GridNode -> Maybe GridNode
+closePaneIn target = go
+  where
+    go (G.Pane p) = if p == target then Nothing else Just (G.Pane p)
+    go (G.Split s ax r l rt) = case (go l, go rt) of
+      (Nothing, mb) -> mb
+      (ma, Nothing) -> ma
+      (Just l', Just rt') -> Just (G.Split s ax r l' rt')
+    go other = Just other
+
+splitPaneIn :: Word64 -> Word64 -> GridAxis -> Bool -> Word64 -> GridNode -> GridNode
+splitPaneIn target sid ax onA newPid = go
+  where
+    go (G.Pane p)
+      | p == target = if onA then G.Split sid ax 0.5 (G.Pane newPid) (G.Pane p) else G.Split sid ax 0.5 (G.Pane p) (G.Pane newPid)
+      | otherwise = G.Pane p
+    go (G.Split s a r l rt) = G.Split s a r (go l) (go rt)
+    go other = other
+
+splitEditorPane :: Word64 -> GridAxis -> Bool -> App -> (Word64, App)
+splitEditorPane target ax onA a =
+  let base = if null (appPanes a) then G.Pane (appPaneKey a) else appEditorGrid a
+      sid = appEditorSeed a
+      newPid = sid + 1
+   in (newPid, a {appEditorGrid = splitPaneIn target sid ax onA newPid base, appEditorSeed = sid + 2})
 
 refreshMarkdownPreviewState :: App -> App
 refreshMarkdownPreviewState app =

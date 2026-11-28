@@ -111,7 +111,6 @@ import NanoUI
 import NanoUI.Backend.Sdl
 import NanoUI.Markdown (parseMarkdown)
 import qualified NanoUI.Shortcut as K
-import NanoUI.Widgets.PaneGrid (PaneGridDrop, commitPaneDrop)
 import Ned.App.State
 import Ned.App.Workspace (buildWorkspaceEntries, initialWorkspaceState, saveWorkspaceHistory)
 import Ned.Buffer (Buffer)
@@ -122,7 +121,7 @@ import qualified Ned.Editor.Vim as V
 import Ned.File
 import Ned.FileTree (FileTree)
 import qualified Ned.FileTree as FT
-import Ned.Highlight (LexState (..), langName, languageFor)
+import Ned.Highlight (langName, languageFor)
 import qualified Ned.Lsp as Lsp
 import qualified Ned.Picker as P
 import Ned.Text (showT)
@@ -180,15 +179,13 @@ newFile ref = modifyApp ref (\a -> (newDoc a) {appStatus = "New file"})
 newFileIn :: IORef App -> Word64 -> NanoUI ()
 newFileIn ref pid = modifyApp ref (focusPane pid) >> newFile ref
 
-landHeldTabUi :: IORef App -> Maybe PaneGridDrop -> NanoUI ()
+landHeldTabUi :: IORef App -> Maybe SplitDrop -> NanoUI ()
 landHeldTabUi ref target = do
   a <- readApp ref
   case appTabDrag a of
-    Just d | htPhase d == DragReleased -> do
-      made <- case htDrop d of
-        Just _ -> pure Nothing
-        Nothing -> traverse commitPaneDrop target
-      modifyApp ref (landHeldTab (fmap fst =<< made))
+    Just d | htPhase d == DragReleased -> modifyApp ref $ \a0 -> case (htDrop d, target) of
+      (Nothing, Just sd) -> let (newPid, a1) = splitEditorPane (sdPane sd) (sdAxis sd) (sdOnA sd) a0 in landHeldTab (Just newPid) a1
+      _ -> landHeldTab Nothing a0
     _ -> pure ()
 
 openDialog :: IORef App -> NanoUI ()
@@ -302,7 +299,8 @@ saveFront ref path = do
             (appEditor a')
               { edBuffer = B.markSaved (edBuffer (appEditor a'))
               , edLang = languageFor path
-              , edLexCache = (-1, 0, LexNormal)
+              , edLexCache = (-1, mempty)
+              , edRowCache = (-1, "", mempty)
               }
         , appPath = Just path
         , appStatus = "Saved " <> T.pack (takeFileName path)

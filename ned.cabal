@@ -54,6 +54,7 @@ library
         Ned.Editor.Types
         Ned.Editor.Geometry
         Ned.Editor.Keys
+        Ned.Editor.Tabular
         Ned.Editor.Vim
 
         -- File tree

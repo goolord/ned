@@ -33,6 +33,7 @@ import qualified Ned.Buffer as B
 import Ned.Complete
 import Ned.Complete.Tags (findTagsFile, parseTags, tagCount, tagSource)
 import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), defaultConfig, defaultConfigText, readConfig, settingsFor, watchConfig)
+import Ned.Editor.Tabular (Align (..), FormatSpec (..), compilePattern, defaultFormat, parseTabular, splitDelim, tabularizeLines)
 import Ned.Editor.Vim (Clip (..), Mode (..), Request (..), Vim (..), feedKeys, newVim, vimSettle)
 import Ned.File (Eol (..), FileFormat (..), Loaded (..), loadFile, saveFile)
 import Ned.Highlight
@@ -282,6 +283,94 @@ runTests = do
   (vimPending . fst <$> feedKeys noClip 20 "Vj:" (newVim, B.fromText src)) >>= check "visual : fills range" ":'<,'>"
   checkVim ":$" src 0 ":$\r" (src, 24, Normal)
   checkVim ":2,3d" "a\nb\nc\nd\n" 0 ":2,3d\r" ("a\nd\n", 2, Normal)
+
+  -- Tabularize ---------------------------------------------------------------
+  check "parseTabular default format" (Right ("=", defaultFormat)) (parseTabular "/=")
+  check "parseTabular trailing slash" (Right ("=", defaultFormat)) (parseTabular "/=/")
+  check "parseTabular format cycling" (Right (",", [FormatSpec AlignLeft 0, FormatSpec AlignRight 1])) (parseTabular "/,/l0r1")
+  check "parseTabular case-insensitive format" (Right ("=", [FormatSpec AlignRight 1, FormatSpec AlignCenter 2, FormatSpec AlignLeft 0])) (parseTabular "/=/R1c2L0")
+  check "parseTabular slash inside pattern" (Right ("a/b", defaultFormat)) (parseTabular "/a/b")
+  check "parseTabular escaped slashes" (Right ("//", [FormatSpec AlignLeft 0])) (parseTabular "/\\/\\//l0")
+  check "parseTabular four slashes" (Right ("//", defaultFormat)) (parseTabular "////")
+  check "parseTabular escaped backslash before closer" (Right ("\\\\", defaultFormat)) (parseTabular "/\\\\/")
+  check "parseTabular space pattern" (Right (" ", defaultFormat)) (parseTabular "/ ")
+  check "parseTabular empty pattern errors" True (either (const True) (const False) (parseTabular "/"))
+  check "parseTabular missing slash errors" True (either (const True) (const False) (parseTabular "="))
+
+  let splitWith pat line' = (`splitDelim` line') <$> compilePattern pat
+  check "splitDelim basic" (Right ["a", "=", "b", "=", "c"]) (splitWith "=" "a=b=c")
+  check "splitDelim zero-length class" (Right ["#", "ab", "#", "cd", "#", "ef", ""]) (splitWith "[^#]*" "#ab#cd#ef")
+  check "splitDelim trailing \\zs" (Right ["#", "", "ab#", "", "cd#", "", "ef"]) (splitWith "#\\zs" "#ab#cd#ef")
+  check "splitDelim first-only \\zs" (Right ["a ", "=", " b = c"]) (splitWith "^[^=]*\\zs=" "a = b = c")
+  check "splitDelim \\zs in group errors" True (either (const True) (const False) (compilePattern "(a\\zsb)"))
+
+  let tabLines gMode arg ls = case parseTabular arg >>= \(p, f) -> (,f) <$> compilePattern p of
+        Left err -> [err]
+        Right (m, f) -> tabularizeLines gMode m f ls
+  check
+    "tabularizeLines right/center/left cycling"
+    ["abc , def, ghi", "  a , b", "  a , b  ,  c"]
+    (tabLines False "/,/r1c1l0" ["abc,def,ghi", "a,b", "a,b,c"])
+  check
+    "tabularizeLines center odd spaces favors left"
+    ["  a | x", "abcd| y"]
+    (tabLines False "/\\|/c0l1" ["a|x", "abcd|y"])
+  check
+    "tabularizeLines center even spaces"
+    ["  a  | x", "abcde| y"]
+    (tabLines False "/\\|/c0l1" ["a|x", "abcde|y"])
+  check
+    "tabularizeLines preserves common indent and skips blank lines"
+    ["  x    = 1", "", "  long = 2"]
+    (tabLines False "/=" ["  x = 1", "", "  long = 2"])
+  check
+    "tabularizeLines preserves wide CJK display width"
+    ["\x4E2D\x6587 = 1", "abcd = 2"]
+    (tabLines False "/=" ["\x4E2D\x6587 = 1", "abcd = 2"])
+  check
+    "tabularizeLines GTabularize leaves non-matching lines untouched"
+    ["  a  = 1", "  -- long comment line", "  bb = 2"]
+    (tabLines True "/=" ["  a = 1", "  -- long comment line", "  bb = 2"])
+
+  let vimText t at ks = text . snd <$> feedKeys noClip 20 ks (newVim, B.setCursor False at (B.fromText t))
+      checkTab name t at ks want = vimText t at ks >>= check name want
+      eqBlock = "header\n\n  a = 1\n  longer = 2\n\n  c = 3\n  dddd = 4\n"
+  checkTab ":Tabularize auto-expands contiguous block" eqBlock 10 ":Tabularize /=\r" "header\n\n  a      = 1\n  longer = 2\n\n  c = 3\n  dddd = 4\n"
+  checkTab ":Tab abbreviation and repeat" eqBlock 10 ":Tab /=\r3j:Tab\r" "header\n\n  a      = 1\n  longer = 2\n\n  c    = 3\n  dddd = 4\n"
+  asked eqBlock ":Tab\r" >>= check ":Tab without prior pattern" [Message "No previous Tabularize pattern"]
+  asked eqBlock ":Tab /=\r" >>= check ":Tab pattern not found" [Message "Pattern not found: ="]
+  checkTab ":Tab single undo step" eqBlock 10 ":Tab /=\ru" eqBlock
+  checkTab ":Tab explicit range" "a = 1\nbb = 2\nccc = 3\n" 0 ":1,2Tab /=\r" "a  = 1\nbb = 2\nccc = 3\n"
+  checkTab ":Tab visual range" "a = 1\nbb = 2\nccc = 3\n" 0 "Vj:Tab /=\r" "a  = 1\nbb = 2\nccc = 3\n"
+  checkTab ":Tab single space delimiter" "a 1\nlonger 2\n" 0 ":Tab / \r" "a        1\nlonger   2\n"
+  checkTab ":Tab single space delimiter l0" "a 1\nlonger 2\n" 0 ":Tab / /l0\r" "a      1\nlonger 2\n"
+  asked eqBlock ":Tab /(\r" >>= check ":Tab bad regex" [Message "Bad pattern: ("]
+  checkTab ":Tab first-only \\zs" "a = b = c\nlonger = d = e\n" 0 ":Tab /^[^=]*\\zs=\r" "a      = b = c\nlonger = d = e\n"
+  checkTab ":GTab defaults to whole buffer" eqBlock 0 ":GTab /=\r" "header\n\n  a      = 1\n  longer = 2\n\n  c      = 3\n  dddd   = 4\n"
+  (B.isDirty . snd <$> feedKeys noClip 20 " a=" (newVim, B.fromText "a  = 1\nbb = 2\n")) >>= check "already-aligned buffer stays clean" False
+
+  -- Neovim <Leader>a Tabularize keybindings ----------------------------------
+  (vimPending . fst <$> feedKeys noClip 20 " aa" (newVim, B.fromText eqBlock)) >>= check "SPC a a opens prompt" ":Tabularize /"
+  (vimPending . fst <$> feedKeys noClip 20 "2 aa" (newVim, B.fromText "a = 1\nbb = 2\nccc = 3\n")) >>= check "counted SPC a a fills range" ":.,+1Tabularize /"
+  (vimPending . fst <$> feedKeys noClip 20 "Vj aa" (newVim, B.fromText eqBlock)) >>= check "visual SPC a a fills range" ":'<,'>Tabularize /"
+  checkTab "SPC a a interactive" "foo -> 1\nlonger -> 2\n" 0 " aa->\r" "foo    -> 1\nlonger -> 2\n"
+  checkTab "visual SPC a a interactive" "a = 1\nbb = 2\nccc = 3\n" 0 "Vj aa=\r" "a  = 1\nbb = 2\nccc = 3\n"
+  checkTab "SPC a (" "foo(1)\nlonger(2)\n" 0 " a(" "   foo(1)\nlonger(2)\n"
+  checkTab "SPC a )" "foo(a)\nfoo(longer)\n" 0 " a)" "foo(a     )\nfoo(longer)\n"
+  checkTab "SPC a [" "a[1]\nlong[2]\n" 0 " a[" "   a[1]\nlong[2]\n"
+  checkTab "SPC a ]" "a[x]\na[long]\n" 0 " a]" "a[x   ]\na[long]\n"
+  checkTab "SPC a {" "a { 1 }\nlong { 2 }\n" 0 " a{" "a    { 1 }\nlong { 2 }\n"
+  checkTab "SPC a }" "{ a }\n{ longer }\n" 0 " a}" "{ a      }\n{ longer }\n"
+  checkTab "SPC a : colons" "x :: Int\nlonger :: String\n" 0 " a:" "x      :: Int\nlonger :: String\n"
+  checkTab "SPC a < angle ops" "foo <$> a\nlonger <*> b\n" 0 " a<" "foo    <$> a\nlonger <*> b\n"
+  checkTab "SPC a > arrows" "Just x -> x\nNothing -> 0\n" 0 " a>" "Just x  -> x\nNothing -> 0\n"
+  checkTab "SPC a = equals" "x = 1\nlonger == 2\n" 0 " a=" "x      =  1\nlonger == 2\n"
+  checkTab "SPC a , commas" "  foo, 1\n  longer, 200\n" 0 " a," "  foo   , 1\n  longer, 200\n"
+  checkTab "visual SPC a ," "foo, 1\nbar, 2\nveryLong, 3\n" 0 "Vj a," "foo, 1\nbar, 2\nveryLong, 3\n"
+  checkTab "visual SPC a = exact lines" "a = 1\nbb = 2\nccc = 3\n" 0 "Vj a=" "a  = 1\nbb = 2\nccc = 3\n"
+  checkTab "counted SPC a = exact lines" "a = 1\nbb = 2\nccc = 3\n" 0 "2 a=" "a  = 1\nbb = 2\nccc = 3\n"
+  (vimMode . fst <$> feedKeys noClip 20 "Vj a\ESC" (newVim, B.fromText eqBlock)) >>= check "ESC cancels pending SPC a in visual" VisualLine
+
   let dark = tomorrowNightMinDarkTheme
   check
     "vimModeColor maps each mode to its theme color"

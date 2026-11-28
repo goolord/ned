@@ -30,7 +30,8 @@ import NanoUI.Input (inputKeysElem)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Editor.Keys (applyKeys)
-import Ned.Text (clamp, classOf, indentOf, isWordChar, longLineLimit)
+import Ned.Editor.Tabular (compilePattern, expandRange, parseTabular, posix, tabularizeLines)
+import Ned.Text (clamp, classOf, indentOf, isWordChar, longLineLimit, showT)
 import Text.Read (readMaybe)
 import Text.Regex.TDFA (CompOption (..), ExecOption (..), Regex, defaultCompOpt, defaultExecOpt, matchAllText)
 import Text.Regex.TDFA.Text (compile)
@@ -48,6 +49,7 @@ data Vim = Vim
   , vimCursor :: !Int -- ^ Inclusive character offset in Visual/VisualLine modes.
   , vimPending :: !Text
   , vimLastFind :: !(Maybe (Char, Char))
+  , vimLastTabular :: !(Maybe Text) -- ^ Last @:Tabularize@ argument for bare @:Tabularize@ repeat.
   , vimRequests :: ![Request]
   , vimHeld :: !Int   -- ^ Consecutive key-repeat frames for accelerated j/k scrolling.
   , vimMarks :: !(Maybe (Int, Int)) -- ^ Last visual selection endpoints for @'<@ / @'>@.
@@ -83,7 +85,7 @@ data Clip m = Clip
   }
 
 newVim :: Vim
-newVim = Vim Normal 0 0 T.empty Nothing [] 0 Nothing
+newVim = Vim Normal 0 0 T.empty Nothing Nothing [] 0 Nothing
 
 isVisual :: Vim -> Bool
 isVisual v = vimMode v == Visual || vimMode v == VisualLine
@@ -107,6 +109,17 @@ leaderKeys =
   , ("fg", Grep)
   , ("fw", OpenWorkspace)
   , ("d", ToggleTree)
+  ]
+
+-- | Leader alignment bindings (@SPC a ...@); 'Nothing' opens @:Tabularize /@.
+alignKeys :: [(String, Maybe Text)]
+alignKeys =
+  [ (" aa", Nothing)
+  , (" a(", Just "/\\(/r0"), (" a)", Just "/\\)/l0")
+  , (" a[", Just "/\\[/r0"), (" a]", Just "/\\]/l0")
+  , (" a{", Just "/\\{"), (" a}", Just "/\\}")
+  , (" a<", Just "/<\\S*>"), (" a>", Just "/\\S*>")
+  , (" a:", Just "/:+"), (" a=", Just "/=\\S*"), (" a,", Just "/,/l0r1")
   ]
 
 appKeys :: [(String, [Request])]
@@ -305,10 +318,10 @@ command clip page v s0 = case vimMode v of
     [] -> More
     o : rest | o `elem` ("dcy<>" :: String) -> operator o rest
     ":" | Nothing <- count -> More
-    _ -> normalAction `orElse` requests `orElse` (moving <$> motion page v s)
+    _ -> normalAction `orElse` alignAction `orElse` requests `orElse` (moving <$> motion page v s)
   _ -> case s of
     [] -> More
-    _ -> visualAction `orElse` requests `orElse` (object <$> textObject s) `orElse` (moving <$> motion page v s)
+    _ -> visualAction `orElse` alignAction `orElse` requests `orElse` (object <$> textObject s) `orElse` (moving <$> motion page v s)
   where
     (count, s) = counted s0
     n = fromMaybe 1 count
@@ -386,6 +399,19 @@ command clip page v s0 = case vimMode v of
 
     requests = (\rs v' b -> pure (request rs v', b)) <$> appStep s
 
+    alignAction
+      | Just target <- lookup s alignKeys = pureStep $ \v' b ->
+          let (v1, b1) = if vimMode v' == Normal then (v', b) else leaveVisual v' b
+           in case (target, vimMode v') of
+                (Nothing, Normal) ->
+                  let off = min (lastLine b - line b) (n - 1)
+                   in (v1 {vimPending = (if off > 0 then ":.,+" <> showT off else ":") <> "Tabularize /"}, b1)
+                (Nothing, _) -> (v1 {vimPending = ":'<,'>Tabularize /"}, b1)
+                (Just arg, Normal) -> tabularize False (line b) (clampLine b (line b + n - 1)) arg v1 b1
+                (Just arg, _) -> let (l1, l2) = spanLines b (visualSpan v' b) in tabularize False l1 l2 arg v1 b1
+      | any ((s `isPrefixOf`) . fst) alignKeys = More
+      | otherwise = Bad
+
     moving m v' b = pure $
       case mGo m count (putCaret (position v' b) b) of
         Nothing -> (v', b)
@@ -450,7 +476,7 @@ position v b = if vimMode v == Normal then B.bufCursor b else vimCursor v
 --------------------------------------------------------------------------------
 
 ex :: Monad m => Clip m -> Text -> Vim -> Buffer -> m (Vim, Buffer)
-ex clip typed v b = case range v b (T.unpack (T.strip typed)) of
+ex clip typed v b = case range v b (T.unpack (T.stripStart typed)) of
   Left err -> say err
   Right (lns, rest) -> case (lns, dropSpaces rest) of
     ([], "") -> pure (v, b)
@@ -476,6 +502,10 @@ ex clip typed v b = case range v b (T.unpack (T.strip typed)) of
       | name `is` ("tabnew", 6) || name `is` ("tabedit", 4) = ask [NewTab (if null arg then Nothing else Just arg)]
       | name `is` ("nohlsearch", 3) = ask [ClearFind]
       | name `is` ("substitute", 1) = within lns (\l1 l2 -> substitute l1 l2 arg v b)
+      | not bang, name `is` ("Tabularize", 3) = within lns (\l1 l2 -> pure (tabularize False l1 l2 (T.pack arg) v b))
+      | not bang, name `is` ("GTabularize", 4) =
+          let gLns = if null lns then [1, lastLine b + 1] else lns
+           in within gLns (\l1 l2 -> pure (tabularize True l1 l2 (T.pack arg) v b))
       | name `is` ("delete", 1) = within lns (\l1 l2 -> operate clip 'd' (Lines l1 l2) (B.bufCursor b) v b)
       | name `is` ("yank", 1) = within lns (\l1 l2 -> operate clip 'y' (Lines l1 l2) (B.bufCursor b) v b)
       | otherwise = say ("Not an editor command: " <> T.strip typed)
@@ -491,15 +521,15 @@ is name (full, least) = length name >= least && name `isPrefixOf` full
 
 commandName :: String -> (String, Bool, String)
 commandName s = case span isAlpha s of
-  (name, '!' : rest) -> (name, True, strip rest)
+  (name, '!' : rest) -> (name, True, trim rest)
   (name, rest)
     | name `is` ("substitute", 1) -> (name, False, rest)
-    | otherwise -> (name, False, strip rest)
-  where
-    strip = dropSpaces . reverse . dropSpaces . reverse
+    | name `is` ("Tabularize", 3) || name `is` ("GTabularize", 4) -> (name, False, dropSpaces rest)
+    | otherwise -> (name, False, trim rest)
 
-dropSpaces :: String -> String
+dropSpaces, trim :: String -> String
 dropSpaces = dropWhile isSpace
+trim = dropSpaces . reverse . dropSpaces . reverse
 
 range :: Vim -> Buffer -> String -> Either Text ([Int], String)
 range v b s0 = case dropSpaces s0 of
@@ -586,25 +616,38 @@ replacement = \case
     | otherwise -> Left (T.singleton c) : replacement rest
   c : rest -> Left (T.singleton c) : replacement rest
 
-posix :: String -> String
-posix = \case
-  '\\' : c : rest
-    | Just cls <- lookup c classes -> cls ++ posix rest
-    | otherwise -> '\\' : c : posix rest
-  c : rest -> c : posix rest
-  [] -> []
+-- | Execute @:Tabularize@ or @:GTabularize@ over lines @[l1..l2]@ as a single undo step.
+tabularize :: Bool -> Int -> Int -> Text -> Vim -> Buffer -> (Vim, Buffer)
+tabularize gMode l1 l2 rawArg v b = either (\msg -> (request [Message msg] v, b)) apply $ do
+  arg <- maybe (Left "No previous Tabularize pattern") Right (if T.null rawArg then vimLastTabular v else Just rawArg)
+  (pat, fmt) <- parseTabular arg
+  matcher <- compilePattern pat
+  pure (arg, pat, fmt, matcher)
   where
-    classes =
-      [ ('s', "[[:space:]]"), ('S', "[^[:space:]]")
-      , ('d', "[0-9]"), ('D', "[^0-9]")
-      , ('w', "[[:alnum:]_]"), ('W', "[^[:alnum:]_]")
-      ]
+    apply (arg, pat, fmt, matcher) =
+      let v' = v {vimLastTabular = Just arg}
+          bounds = if gMode || l1 < l2 then Just (l1, l2) else expandRange (B.lineText b) (lastLine b) matcher l1
+       in case bounds of
+            Nothing -> (request [Message ("Pattern not found: " <> pat)] v', b)
+            Just (top, bot) ->
+              let old = [B.lineText b l | l <- [top .. bot]]
+                  aligned = tabularizeLines gMode matcher fmt old
+                  changed = [l | (l, o, n) <- zip3 [top .. bot] old aligned, o /= n]
+               in case changed of
+                    [] -> (v', b)
+                    firstL : _ ->
+                      let final = last changed
+                          curLine = line b
+                          curCol = B.bufCursor b - B.lineStart b curLine
+                          new = T.intercalate "\n" (take (final - firstL + 1) (drop (firstL - top) aligned))
+                          b' = B.replace (B.lineStart b firstL) (lineEnd b final) new b
+                       in (v', B.setCursor False (B.lineStart b' curLine + min curCol (B.lineLength b' curLine)) b')
 
 splitOn :: Char -> String -> (String, String, String)
 splitOn d s0 =
   let (pat, r1) = part s0
       (rep, r2) = part r1
-   in (pat, rep, dropSpaces r2)
+   in (pat, rep, trim r2)
   where
     part = \case
       [] -> ([], [])

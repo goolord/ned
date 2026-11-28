@@ -90,10 +90,10 @@ Turn Vim keys off from the View menu. Insert mode keeps the shortcuts above, exc
 | Panes | `Ctrl+H` / `Ctrl+L` to the file tree and back, `Ctrl+J` / `Ctrl+K` to the find bar and back |
 | File tree | `j k` with counts, `h` / `l` to close / open a folder or step out / in, `l` or `o` opens a file (`O` in a new tab), `gg G`, `Ctrl+D` / `Ctrl+U`, `-` to the parent folder; vim's application keys, the leader's among them, mean the same here as in the text |
 | Files and tabs | `:w`, `:q`, `:q!`, `:wq`, `:x`, `:qa`, `ZZ`, `ZQ`, `:e[!] [file]`, `:enew`, `:tabnew [file]`, `:tabe file`, `gt gT`, `:tabn`, `:tabp` |
-| Lines | `:`; `:s`, `:d`, `:y` over a range (`%`, `5`, `.`, `$`, `'<,'>`, `+n`, `-n`) |
-| Leader (Space) | `SPC f f` find a file, `SPC f g` search in files, `SPC f w` open workspace, `SPC d` toggle the file tree |
+| Lines | `:`; `:s`, `:d`, `:y`, `:Tabularize` (`:Tab`), `:GTabularize` (`:GTab`) over a range (`%`, `5`, `.`, `$`, `'<,'>`, `+n`, `-n`) |
+| Leader (Space) | `SPC f f` find a file, `SPC f g` search in files, `SPC f w` open workspace, `SPC d` toggle the file tree, `SPC a` align (`a` prompt, `( ) [ ] { } : < > = ,`) |
 
-`:s` patterns are POSIX extended regular expressions ([regex-tdfa](https://hackage.haskell.org/package/regex-tdfa)), so groups and `|` need no backslash, as in Vim's `\v` mode. `\s`, `\d`, and `\w` work. In the replacement, `&` is the match, `\1` to `\9` its groups, and `\r` a line break. The flags are `g` and `i`.
+`:s` and `:Tabularize` patterns are POSIX extended regular expressions ([regex-tdfa](https://hackage.haskell.org/package/regex-tdfa)), so groups and `|` need no backslash, as in Vim's `\v` mode. `\s`, `\d`, and `\w` work (plus `\zs` in `:Tabularize`). In `:s` replacements, `&` is the match, `\1` to `\9` its groups, and `\r` a line break; flags are `g` and `i`. `:Tabularize /pattern[/format]` accepts cycling `l`/`r`/`c` + padding-width format specs (default `l1`), auto-expands contiguous matching lines without a multi-line range, and repeats the previous pattern when called bare.
 
 ## Completion
 

@@ -2,6 +2,8 @@
 module Ned.Editor.Types
   ( Editor (..)
   , Drag (..)
+  , CodeRun (..)
+  , CachedRow (..)
   , newEditor
   , revealCaret
   , defaultFontSize
@@ -10,12 +12,36 @@ module Ned.Editor.Types
 
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
+import Data.Primitive.SmallArray (SmallArray)
 import Data.Text (Text)
+import NanoUI.Widgets.Custom (DrawOp)
 import Ned.Buffer (Buffer)
 import Ned.Complete (Completion)
 import Ned.Editor.Vim (Vim)
-import Ned.Highlight (Lang, LexState, Span)
+import Ned.Highlight (Lang, LexState, Span, TokenKind)
 import Ned.Text (clamp)
+
+-- | Pre-split non-whitespace token run on a cached source line.
+data CodeRun = CodeRun
+  { runCell :: {-# UNPACK #-} !Int
+  , runLen :: {-# UNPACK #-} !Int
+  , runSimple :: !Bool
+  , runKind :: !TokenKind
+  , runText :: !Text
+  }
+
+-- | Cached lexing, pre-split token runs, indentation width, and optional
+-- pre-built DrawOps for one visible line.
+data CachedRow = CachedRow
+  { crIn :: !LexState
+  , crText :: !Text
+  , crSpans :: ![Span]
+  , crOut :: !LexState
+  , crLeadCells :: {-# UNPACK #-} !Int
+  , crRuns :: !(SmallArray CodeRun)
+  , crAllCacheable :: !Bool
+  , crLineOps :: !(Maybe (Float, Float, Float, Float, Bool, SmallArray DrawOp))
+  }
 
 data Drag
   = DragNone
@@ -35,7 +61,7 @@ data Editor = Editor
   , edDrag :: !Drag
   , edBlinkEpoch :: !Double       -- ^ Timestamp of last caret activity for blink phase reset.
   , edLexCache :: !(Int, IntMap LexState) -- ^ Cached @(bufVersion, line -> lexState)@ checkpoints.
-  , edRowCache :: !(Int, Text, IntMap (LexState, Text, [Span], LexState)) -- ^ Cached lexed visible rows.
+  , edRowCache :: !(Int, Text, IntMap CachedRow) -- ^ Cached lexed visible rows.
   , edReveal :: !Bool             -- ^ Scroll caret into view on the next frame.
   , edViewLines :: !Int           -- ^ Whole visible lines from the last frame.
   , edPressed :: !Bool            -- ^ Pointer went down on the editor this frame.

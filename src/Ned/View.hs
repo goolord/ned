@@ -65,7 +65,7 @@ appView ref = do
   pollDialogs ref app0
   appChords ref app0
 
-  modifyApp ref rewindDrag
+  when (isJust (appTabDrag app0)) (modifyApp ref rewindDrag)
   drawn <- windowBorder $ columnWith (grow . gap 0 . padAll 0) $ do
     titleBar ref app0
     separator
@@ -97,17 +97,20 @@ appView ref = do
 
   appP <- readApp ref
   (picker, picked) <- pickerOverlay (cfgBufferFontSize (appConfig appP)) (edFontSize (appEditor appP)) (appPicker appP)
-  modifyApp ref (\a -> a {appPicker = picker})
+  unless (isNothing (appPicker appP) && isNothing picker) $
+    modifyApp ref (\a -> a {appPicker = picker})
   for_ picked $ \item -> openFile ref (itemLine item) (itemPath item)
 
   appPalette <- readApp ref
   (palette, chosenCommand) <- commandPaletteOverlay ref appPalette (appCommandPalette appPalette)
-  modifyApp ref (\a -> a {appCommandPalette = palette})
+  unless (isNothing (appCommandPalette appPalette) && isNothing palette) $
+    modifyApp ref (\a -> a {appCommandPalette = palette})
   for_ chosenCommand paletteCommandAction
 
   appWs <- readApp ref
   (workspaceModal, wsAction) <- workspaceOverlay (appWorkspaceModal appWs)
-  modifyApp ref (\a -> a {appWorkspaceModal = workspaceModal})
+  unless (isNothing (appWorkspaceModal appWs) && isNothing workspaceModal) $
+    modifyApp ref (\a -> a {appWorkspaceModal = workspaceModal})
   for_ wsAction $ \case
     WorkspaceOpen path -> openDirectory ref path
     WorkspaceBrowse -> openDirectoryDialog ref
@@ -378,15 +381,18 @@ trackWindow ref = do
     then do
       writeVar startedVar True
       when (layoutMaximized layout) maximizeWindow
-    else unless (winMinimized win) $
-      modifyApp ref $ \a ->
-        a
-          { appLayout =
-              (appLayout a)
-                { layoutMaximized = winMaximized win
-                , layoutSize = if winMaximized win || winFullscreen win then layoutSize (appLayout a) else winSize win
-                }
-          }
+    else unless (winMinimized win) $ do
+      let !nextMax = winMaximized win
+          !nextSize = if nextMax || winFullscreen win then layoutSize layout else winSize win
+      when (layoutMaximized layout /= nextMax || layoutSize layout /= nextSize) $
+        modifyApp ref $ \a ->
+          a
+            { appLayout =
+                (appLayout a)
+                  { layoutMaximized = nextMax
+                  , layoutSize = nextSize
+                  }
+            }
 
 reloadConfig :: IORef App -> NanoUI ()
 reloadConfig ref = do

@@ -5,6 +5,7 @@ module Ned.FileTree
   , FileTree (..)
   , Row (..)
   , newFileTree
+  , pathKey
   , setRoot
   , parentRoot
   , hasParentRoot

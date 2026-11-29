@@ -21,8 +21,32 @@ module Ned.Widget
   , chevronOps
   , folderIcon
   , fileIcon
+  , emitChevron
+  , emitFolderIcon
+  , emitFileIcon
+
+    -- * DrawOp array builder
+  , OpBuf
+  , newOpBuf
+  , pushOp
+  , copyOpArray
+  , freezeOpBuf
   ) where
 
+import Control.Monad.ST (ST)
+import Data.Primitive.PrimVar (PrimVar, newPrimVar, readPrimVar, writePrimVar)
+import Data.Primitive.SmallArray
+  ( SmallArray
+  , SmallMutableArray
+  , copySmallArray
+  , copySmallMutableArray
+  , freezeSmallArray
+  , getSizeofSmallMutableArray
+  , newSmallArray
+  , unsafeFreezeSmallArray
+  , writeSmallArray
+  )
+import Data.STRef (STRef, newSTRef, readSTRef, writeSTRef)
 import NanoUI (Color, Rect (..))
 import NanoUI.Backend (FontMetrics (..))
 import NanoUI.Widgets.Custom (DrawOp (..))
@@ -129,3 +153,89 @@ fileIcon ix cy col =
   where
     fx = fromIntegral (round ix :: Int) + 4
     fy = cy - 5.5
+
+emitChevron :: OpBuf s -> Float -> Float -> Bool -> Color -> ST s ()
+emitChevron buf cx cy open col
+  | open = do
+      pushOp buf (StrokeLineAA (cx - 3.2) (cy - 1.6) cx (cy + 1.8) 1.35 col)
+      pushOp buf (StrokeLineAA cx (cy + 1.8) (cx + 3.2) (cy - 1.6) 1.35 col)
+  | otherwise = do
+      pushOp buf (StrokeLineAA (cx - 1.6) (cy - 3.2) (cx + 1.8) cy 1.35 col)
+      pushOp buf (StrokeLineAA (cx + 1.8) cy (cx - 1.6) (cy + 3.2) 1.35 col)
+
+emitFolderIcon :: OpBuf s -> Float -> Float -> Color -> ST s ()
+emitFolderIcon buf ix cy col = do
+  let !fx = fromIntegral (round ix :: Int) + 2
+  pushOp buf (FillRoundedRect (Rect fx (cy - 5) 5.5 3) 1 col)
+  pushOp buf (FillRoundedRect (Rect fx (cy - 3) 11.5 8) 1.5 col)
+
+emitFileIcon :: OpBuf s -> Float -> Float -> Color -> ST s ()
+emitFileIcon buf ix cy col = do
+  let !fx = fromIntegral (round ix :: Int) + 4
+      !fy = cy - 5.5
+  pushOp buf (FillRect (Rect fx fy 5 3.5) col)
+  pushOp buf (FillRect (Rect fx (fy + 3.5) 8.5 7.5) col)
+  pushOp buf (FillTriangle (fx + 5) fy (fx + 8.5) (fy + 3.5) (fx + 5) (fy + 3.5) col)
+
+--------------------------------------------------------------------------------
+-- DrawOp array builder
+--------------------------------------------------------------------------------
+
+-- | Growable mutable DrawOp array for building custom-widget op arrays in ST
+-- without intermediate list allocations or concatenation.
+data OpBuf s = OpBuf
+  !(STRef s (SmallMutableArray s DrawOp))
+  !(PrimVar s Int)
+
+newOpBuf :: Int -> ST s (OpBuf s)
+newOpBuf cap0 = do
+  let !cap = max 16 cap0
+  arr <- newSmallArray cap PopClip
+  OpBuf <$> newSTRef arr <*> newPrimVar 0
+
+pushOp :: OpBuf s -> DrawOp -> ST s ()
+pushOp (OpBuf arrRef lenRef) !op = do
+  len <- readPrimVar lenRef
+  arr0 <- readSTRef arrRef
+  cap <- getSizeofSmallMutableArray arr0
+  arr <-
+    if len < cap
+      then pure arr0
+      else do
+        let !newCap = cap * 2
+        grown <- newSmallArray newCap PopClip
+        copySmallMutableArray grown 0 arr0 0 len
+        writeSTRef arrRef grown
+        pure grown
+  writeSmallArray arr len op
+  writePrimVar lenRef (len + 1)
+
+copyOpArray :: OpBuf s -> SmallArray DrawOp -> Int -> ST s ()
+copyOpArray (OpBuf arrRef lenRef) src !count
+  | count <= 0 = pure ()
+  | otherwise = do
+      len <- readPrimVar lenRef
+      arr0 <- readSTRef arrRef
+      cap <- getSizeofSmallMutableArray arr0
+      let !need = len + count
+      arr <-
+        if need <= cap
+          then pure arr0
+          else do
+            let growCap !c = if c >= need then c else growCap (c * 2)
+                !newCap = growCap (cap * 2)
+            grown <- newSmallArray newCap PopClip
+            copySmallMutableArray grown 0 arr0 0 len
+            writeSTRef arrRef grown
+            pure grown
+      copySmallArray arr len src 0 count
+      writePrimVar lenRef need
+
+freezeOpBuf :: OpBuf s -> ST s (SmallArray DrawOp)
+freezeOpBuf (OpBuf arrRef lenRef) = do
+  len <- readPrimVar lenRef
+  arr <- readSTRef arrRef
+  cap <- getSizeofSmallMutableArray arr
+  if len == cap
+    then unsafeFreezeSmallArray arr
+    else freezeSmallArray arr 0 len

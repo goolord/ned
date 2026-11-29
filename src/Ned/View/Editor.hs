@@ -3,15 +3,17 @@ module Ned.View.Editor
   ( editorView
   ) where
 
-import Control.Monad (when)
+import Control.Monad (forM_, unless, when)
+import Control.Monad.ST (runST)
 import Data.Bits (xor)
 import qualified Data.IntMap.Strict as IM
 import Data.Maybe (fromMaybe)
-import Data.Primitive.SmallArray (SmallArray, smallArrayFromList)
+import Data.Primitive.SmallArray (SmallArray, indexSmallArray, sizeofSmallArray)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import NanoUI
+import NanoUI.Backend (FontMetrics (..), onGrid)
 import NanoUI.Monad (nextId)
 import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), KeyClaim (..), customWidgetWithId, defaultCustomWidgetSpec)
 import Ned.Buffer (Buffer)
@@ -19,11 +21,12 @@ import qualified Ned.Buffer as B
 import Ned.Complete (Candidate (..), Completion (..), Source, menuLimit)
 import Ned.Editor
 import Ned.Editor.Geometry
+import Ned.Editor.Types (CachedRow (..))
 import Ned.Highlight
-import Ned.Text (cellOfCol, cellsAt, clamp, indentOf, tabWidth)
+import Ned.Text (cellOfCol, clamp, tabWidth)
 import Ned.Theme
 import Ned.View.Code
-import Ned.Widget (thumbSpan)
+import Ned.Widget (copyOpArray, freezeOpBuf, newOpBuf, pushOp, thumbSpan)
 
 -- | Render the editor as four custom widgets (so cursor shape updates per region),
 -- returning its response, updated state, and caret rectangle for popups/IME.
@@ -44,7 +47,27 @@ editorView rect textKey activePane wantFocus (matching, marks) diagnostics other
   boldRuns <- boldMatchesGrid (edFontSize ed1) cellW
   let firstLn = floor (edScrollY ed1) :: Int
       lastLn = min (B.lineCount (edBuffer ed1) - 1) (firstLn + ceiling (max 1 (rectH rect - scrollBarH) / gLineH g))
-      rowCache'@(_, _, rowMap) = lexVisibleRows (edRowCache ed1) (edBuffer ed1) (edLang ed1) (efLexStart fr) firstLn lastLn
+      snap = fmSnapScale fm
+      ox = onGrid snap (rectX rect + gGutterW g)
+      oy = onGrid snap (rectY rect)
+      textX = ox + textPad - edScrollX ed1
+      yOff = realToFrac (fromIntegral firstLn - edScrollY ed1) * gLineH g
+      firstCell = max 0 (floor (edScrollX ed1 / cellW) - 1) :: Int
+      rowCache'@(_, _, rowMap) =
+        lexVisibleRows
+          (edRowCache ed1)
+          (edBuffer ed1)
+          (edLang ed1)
+          (efLexStart fr)
+          firstLn
+          lastLn
+          textX
+          (oy + yOff)
+          (gLineH g)
+          cellW
+          (edFontSize ed1)
+          boldRuns
+          (firstCell == 0)
   _ <- useInputMethod wid InputNormal (caretRect g rect ed1)
   let scene =
         EditorScene
@@ -87,27 +110,58 @@ editorView rect textKey activePane wantFocus (matching, marks) diagnostics other
     pure (respRow <> respHBar)
   pure (resp, ed1 {edRowCache = rowCache'}, caretRect g rect ed1)
 
--- | Cache lexed lines for @[firstLn .. lastLn]@, reusing any line whose entry lexer state matches.
+-- | Cache lexed lines, pre-split token runs, and pre-built line DrawOps for
+-- @[firstLn .. lastLn]@, reusing any line whose entry lexer state matches.
 lexVisibleRows ::
-  (Int, Text, IM.IntMap (LexState, Text, [Span], LexState)) ->
+  (Int, Text, IM.IntMap CachedRow) ->
   Buffer ->
   Lang ->
   LexState ->
   Int ->
   Int ->
-  (Int, Text, IM.IntMap (LexState, Text, [Span], LexState))
-lexVisibleRows (cVer, cLang, cMap0) buf lang lexStart firstLn lastLn =
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Bool ->
+  Bool ->
+  (Int, Text, IM.IntMap CachedRow)
+lexVisibleRows (cVer, cLang, cMap0) buf lang lexStart firstLn lastLn !textX !baseY !lineH !cellW !fs !boldRuns !cacheOps =
   let ver = B.bufVersion buf
       lname = langName lang
       base = if cVer == ver && cLang == lname then cMap0 else IM.empty
+      normalFont = codeFont fs TokPlain
+      boldFont = codeFont fs TokType
+      ensureOps !ln cr
+        | not (cacheOps && crAllCacheable cr) = (cr, False)
+        | Just (cx, cy, cw, cfs, cb, _) <- crLineOps cr
+        , cx == textX && cy == ly && cw == cellW && cfs == fs && cb == boldRuns =
+            (cr, False)
+        | otherwise =
+            let !ops = buildLineOps textX ly cellW normalFont boldFont boldRuns (crRuns cr)
+             in (cr {crLineOps = Just (textX, ly, cellW, fs, boldRuns, ops)}, True)
+        where
+          !ly = baseY + fromIntegral (ln - firstLn) * lineH
       go !st !ln !cache
         | ln > lastLn = cache
         | B.isLongLine buf ln = go st (ln + 1) cache
-        | Just (stIn, _, _, stOut) <- IM.lookup ln cache, stIn == st = go stOut (ln + 1) cache
+        | Just cr <- IM.lookup ln cache, crIn cr == st =
+            let !(cr', updated) = ensureOps ln cr
+                !cache' = if updated then IM.insert ln cr' cache else cache
+             in go (crOut cr') (ln + 1) cache'
         | otherwise =
             let txt = B.lineText buf ln
                 (spans, stOut) = lexLine lang st txt
-             in go stOut (ln + 1) (IM.insert ln (st, txt, spans, stOut) cache)
+                (leadCells, runs, allCacheable) = splitCodeRuns txt spans
+                !ly = baseY + fromIntegral (ln - firstLn) * lineH
+                !mOps
+                  | cacheOps && allCacheable =
+                      let !ops = buildLineOps textX ly cellW normalFont boldFont boldRuns runs
+                       in Just (textX, ly, cellW, fs, boldRuns, ops)
+                  | otherwise = Nothing
+                !cr = CachedRow st txt spans stOut leadCells runs allCacheable mOps
+             in go stOut (ln + 1) (IM.insert ln cr cache)
       cache1 = go lexStart firstLn base
       cache2 = if IM.size cache1 <= 256 then cache1 else IM.filterWithKey (\k _ -> k >= firstLn - 64 && k <= lastLn + 64) cache1
    in (ver, lname, cache2)
@@ -118,7 +172,7 @@ data EditorScene = EditorScene
   , esBuffer :: !Buffer
   , esLang :: !Lang
   , esLexStart :: !LexState
-  , esRowMap :: !(IM.IntMap (LexState, Text, [Span], LexState))
+  , esRowMap :: !(IM.IntMap CachedRow)
   , esBoldRuns :: !Bool
   , esScrollY :: !Double
   , esScrollX :: !Float
@@ -207,35 +261,201 @@ editorSceneKey which sc =
           ]
 
 drawEditor :: Part -> EditorScene -> Rect -> SmallArray DrawOp
-drawEditor which sc own@(Rect ox oy ow oh) =
-  smallArrayFromList $
-    case which of
-      PartGutter ->
-        FillRect own colGutter
-          : FillRect (Rect (ox + ow - 1) oy 1 oh) colGutterRule
-          : gutterCurrent ++ gutterDiagnostics ++ numbers
-      PartText ->
-        FillRect own colBackground
-          : concat
-            [ backdrops
-            , if esWhitespace sc then concatMap indentation rows else []
-            , texts
-            , concatMap underlines rows
-            , caret
-            , maybe [] menuOps (esMenu sc)
-            ]
-      PartBar ->
-        FillRect own colBackground
-          : barCurrent
-            ++ [ FillRoundedRect (Rect (ox + 3) (y + thumbTop + 2) (scrollBarW - 6) (max 12 (thumbH - 4))) 3 (if esThumbHot sc then colThumbHot else colThumb)
-               | maxScrollY g rect buf > 0
-               ]
-      PartHBar ->
-        FillRect own colBackground
-          : FillRect (Rect (ox + gGutterW g - 1) oy 1 oh) colGutterRule
-          : [ FillRoundedRect (Rect (x + thumbLeft + 2) (oy + 3) (max 12 (thumbW - 4)) (scrollBarH - 6)) 3 (if esThumbXHot sc then colThumbHot else colThumb)
-            | maxScrollX g rect buf > 0
-            ]
+drawEditor which sc own@(Rect ox oy ow oh) = runST $ do
+  case which of
+    PartGutter -> do
+      let !visLines = max 0 (lastLine - firstLine + 1)
+      ob <- newOpBuf (4 + visLines)
+      pushOp ob (FillRect own colGutter)
+      pushOp ob (FillRect (Rect (ox + ow - 1) oy 1 oh) colGutterRule)
+      when (esActivePane sc && selFrom == selTo && caretLine >= firstLine && caretLine <= lastLine) $
+        pushOp ob (FillRect (Rect ox (lineY caretLine) (ow - 1) lineH) colCurrentLine)
+      unless (null (esDiagnostics sc)) $ do
+        let !diagByLine = IM.fromListWith min [(B.lineOf buf i, sev) | (i, _, sev) <- esDiagnostics sc]
+            emitDiags !ln
+              | ln > lastLine = pure ()
+              | otherwise = do
+                  case IM.lookup ln diagByLine of
+                    Just sev -> pushOp ob (FillRoundedRect (Rect (ox + 1) (lineY ln + 2) 2 (max 2 (lineH - 4))) 1 (colDiagnostic sev))
+                    Nothing -> pure ()
+                  emitDiags (ln + 1)
+        emitDiags firstLine
+      let !right = x + gGutterW g
+          emitNums !ln
+            | ln > lastLine = pure ()
+            | otherwise = do
+                let num = lineNumText ln
+                    !col = if esActivePane sc && ln == caretLine then colGutterActive else colGutterText
+                pushOp ob (DrawTextStyled (right - cellW * fromIntegral (T.length num + 1)) (lineY ln) normalFont num col)
+                emitNums (ln + 1)
+      emitNums firstLine
+      freezeOpBuf ob
+
+    PartBar -> do
+      ob <- newOpBuf 4
+      pushOp ob (FillRect own colBackground)
+      when (esActivePane sc && selFrom == selTo && caretLine >= firstLine && caretLine <= lastLine) $
+        pushOp ob (FillRect (Rect ox (lineY caretLine) ow lineH) colCurrentLine)
+      when (maxScrollY g rect buf > 0) $ do
+        let (thumbTop, thumbH) = thumbSpan (scroller g rect buf) (esScrollY sc)
+        pushOp ob (FillRoundedRect (Rect (ox + 3) (y + thumbTop + 2) (scrollBarW - 6) (max 12 (thumbH - 4))) 3 (if esThumbHot sc then colThumbHot else colThumb))
+      freezeOpBuf ob
+
+    PartHBar -> do
+      ob <- newOpBuf 4
+      pushOp ob (FillRect own colBackground)
+      pushOp ob (FillRect (Rect (ox + gGutterW g - 1) oy 1 oh) colGutterRule)
+      when (maxScrollX g rect buf > 0) $ do
+        let (thumbLeft, thumbW) = thumbSpan (hscroller g rect buf) (realToFrac (esScrollX sc))
+        pushOp ob (FillRoundedRect (Rect (x + thumbLeft + 2) (oy + 3) (max 12 (thumbW - 4)) (scrollBarH - 6)) 3 (if esThumbXHot sc then colThumbHot else colThumb))
+      freezeOpBuf ob
+
+    PartText -> do
+      let !visLines = max 0 (lastLine - firstLine + 1)
+          !maxX = textX + fromIntegral lastCell * cellW + cellW * 0.25
+          !rowMap = esRowMap sc
+      ob <- newOpBuf (max 32 (visLines * 8))
+      let emitBand color !ly !c0 !c1 = do
+            let !a = max firstCell c0
+                !b = min lastCell c1
+            when (b > a) $
+              pushOp ob (FillRect (Rect (cellX a) ly (fromIntegral (b - a) * cellW) lineH) color)
+          lineCell !ln !col
+            | B.isLongLine buf ln = col
+            | Just r <- IM.lookup ln rowMap = cellOfCol (crText r) col
+            | otherwise = cellOfCol (B.lineText buf ln) col
+      pushOp ob (FillRect own colBackground)
+
+      -- 1. Current line highlight (O(1))
+      when (esActivePane sc && selFrom == selTo && caretLine >= firstLine && caretLine <= lastLine) $
+        pushOp ob (FillRect (Rect x (lineY caretLine) w lineH) colCurrentLine)
+
+      -- 2. Find matches (only when a find query is active)
+      unless (T.null (esFind sc)) $ do
+        let !n = T.length (esFind sc)
+            apart !_ [] = []
+            apart !from (c : cs) = if c < from then apart from cs else c : apart (c + n) cs
+            emitMatches !ln
+              | ln > lastLine = pure ()
+              | otherwise = do
+                  let !isLong = B.isLongLine buf ln
+                      txt
+                        | isLong = B.lineWindow buf ln firstCell lastCell
+                        | Just r <- IM.lookup ln rowMap = crText r
+                        | otherwise = B.lineText buf ln
+                      !base = if isLong then firstCell else 0
+                      !ly = lineY ln
+                      colToCell c = if isLong then c else cellOfCol txt c
+                  forM_ (apart 0 (B.matchesIn (esMatching sc) (esFind sc) txt)) $ \c ->
+                    emitBand colFindMatch ly (colToCell (base + c)) (colToCell (base + c + n))
+                  emitMatches (ln + 1)
+        emitMatches firstLine
+
+      -- 3. Selection highlight (only over lines intersecting the selection)
+      when (selFrom /= selTo) $ do
+        let !s0 = max firstLine (B.lineOf buf selFrom)
+            !s1 = min lastLine (B.lineOf buf selTo)
+            emitSel !ln
+              | ln > s1 = pure ()
+              | otherwise = do
+                  let !start = B.lineStart buf ln
+                      !len = B.lineLength buf ln
+                  when (selTo > start && selFrom <= start + len) $ do
+                    let !c0 = lineCell ln (max 0 (selFrom - start))
+                        !c1 = lineCell ln (min len (selTo - start))
+                        !c1' = if selTo > start + len then c1 + 1 else c1
+                    emitBand colSelection (lineY ln) c0 c1'
+                  emitSel (ln + 1)
+        emitSel s0
+
+      -- 4. Indentation guides (uses precomputed crLeadCells, zero text scanning)
+      when (esWhitespace sc) $ do
+        let emitGuides !ln
+              | ln > lastLine = pure ()
+              | B.isLongLine buf ln = emitGuides (ln + 1)
+              | otherwise = do
+                  let !lead = maybe 0 crLeadCells (IM.lookup ln rowMap)
+                  when (lead >= 2) $ do
+                    let !ly = lineY ln
+                        !stopC = min lastCell (lead - 1)
+                        emitCol !c
+                          | c > stopC = pure ()
+                          | otherwise = do
+                              when (c >= firstCell) $
+                                pushOp ob (FillRect (Rect (fromIntegral (round (cellX c) :: Int)) ly 1 lineH) colIndentGuide)
+                              emitCol (c + tabWidth)
+                    emitCol 0
+                  emitGuides (ln + 1)
+        emitGuides firstLine
+
+      -- 5. Syntax-highlighted code lines (fast zero-alloc copy from crLineOps on resize!)
+      let prefixFit ops !k
+            | k <= 0 = 0
+            | opX (indexSmallArray ops (k - 1)) <= maxX = k
+            | otherwise = prefixFit ops (k - 1)
+          opX (DrawTextStyled x' _ _ _ _) = x'
+          opX _ = 0
+          emitTexts !st !ln
+            | ln > lastLine = pure ()
+            | B.isLongLine buf ln = do
+                let t = B.lineWindow buf ln firstCell lastCell
+                unless (T.null t) $
+                  pushOp ob (DrawTextStyled (cellX firstCell) (lineY ln) normalFont (T.map (\c -> if c < ' ' then ' ' else c) t) (tokenColor TokPlain))
+                emitTexts st (ln + 1)
+            | Just cr <- IM.lookup ln rowMap, crIn cr == st = do
+                let !ly = lineY ln
+                case crLineOps cr of
+                  Just (cx, cy, cw, cfs, cb, ops)
+                    | firstCell == 0 && cx == textX && cy == ly && cw == cellW && cfs == fs && cb == esBoldRuns sc -> do
+                        let !cnt = prefixFit ops (sizeofSmallArray ops)
+                        copyOpArray ob ops cnt
+                  _ -> emitCodeRuns ob textGrid normalFont boldFont ly (crRuns cr)
+                emitTexts (crOut cr) (ln + 1)
+            | otherwise = do
+                let t = B.lineText buf ln
+                    (spans, st') = lexLine (esLang sc) st t
+                    (_, runs, _) = splitCodeRuns t spans
+                emitCodeRuns ob textGrid normalFont boldFont (lineY ln) runs
+                emitTexts st' (ln + 1)
+      emitTexts (esLexStart sc) firstLine
+
+      -- 6. Diagnostic underlines (only when diagnostics are present)
+      unless (null (esDiagnostics sc)) $ do
+        let emitUnderlines !ln
+              | ln > lastLine = pure ()
+              | otherwise = do
+                  let !start = B.lineStart buf ln
+                      !end = start + B.lineLength buf ln
+                      !ly = lineY ln + lineH - 2
+                  forM_ (esDiagnostics sc) $ \(i, j, sev) ->
+                    when (i <= end && j > start) $ do
+                      let !c0 = lineCell ln (max 0 (i - start))
+                          !c1 = lineCell ln (min (end - start) (j - start))
+                      pushOp ob (FillRect (Rect (cellX c0) ly (fromIntegral (max 1 (c1 - c0)) * cellW) 2) (colDiagnostic sev))
+                  emitUnderlines (ln + 1)
+        emitUnderlines firstLine
+
+      -- 7. Caret (O(1) directly on blockLine)
+      when (esCaretOn sc && blockLine >= firstLine && blockLine <= lastLine) $ do
+        let !isLong = B.isLongLine buf blockLine
+            !cell = lineCell blockLine blockCol
+        when (cell >= firstCell && cell <= lastCell) $
+          case esBlock sc of
+            Nothing -> pushOp ob (FillRect (Rect (cellX cell) (lineY blockLine) 2 lineH) colCaret)
+            Just _ -> do
+              let !nextCell = lineCell blockLine (blockCol + 1)
+              pushOp ob (FillRect (Rect (cellX cell) (lineY blockLine) (fromIntegral (max 1 (nextCell - cell)) * cellW) lineH) colCaret)
+              unless isLong $ do
+                let txt = maybe (B.lineText buf blockLine) crText (IM.lookup blockLine rowMap)
+                when (blockCol < T.length txt) $ do
+                  let !ch = T.index txt blockCol
+                  when (ch > ' ') $
+                    pushOp ob (DrawTextStyled (cellX cell) (lineY blockLine) normalFont (T.singleton ch) colBackground)
+
+      -- 8. Completion popup menu (only when active)
+      forM_ (esMenu sc) $ \m -> forM_ (menuOps m) (pushOp ob)
+
+      freezeOpBuf ob
   where
     rect@(Rect x y w h) = case which of
       PartGutter -> Rect ox oy (ow + scrollBarW) oh
@@ -244,139 +464,26 @@ drawEditor which sc own@(Rect ox oy ow oh) =
       PartHBar -> own
     buf = esBuffer sc
     g = esGeometry sc
-    cellW = gCellW g
-    lineH = gLineH g
-    font = codeFont (esFontSize sc) TokPlain
-    textX = x + gGutterW g + textPad - esScrollX sc
-    firstLine = floor (esScrollY sc) :: Int
-    yOff = realToFrac (fromIntegral firstLine - esScrollY sc) * lineH
-    lastLine = min (B.lineCount buf - 1) (firstLine + ceiling (h / lineH))
+    !cellW = gCellW g
+    !lineH = gLineH g
+    !fs = esFontSize sc
+    normalFont = codeFont fs TokPlain
+    boldFont = codeFont fs TokType
+    !textX = x + gGutterW g + textPad - esScrollX sc
+    !firstLine = floor (esScrollY sc) :: Int
+    !yOff = realToFrac (fromIntegral firstLine - esScrollY sc) * lineH
+    !lastLine = min (B.lineCount buf - 1) (firstLine + ceiling (h / lineH))
     lineY ln = y + yOff + fromIntegral (ln - firstLine) * lineH
-    firstCell = max 0 (floor (esScrollX sc / cellW) - 1) :: Int
-    lastCell = firstCell + ceiling (w / cellW) + 2
+    !firstCell = max 0 (floor (esScrollX sc / cellW) - 1) :: Int
+    !lastCell = firstCell + ceiling (w / cellW) + 2
     cellX c = textX + fromIntegral c * cellW
-    textGrid = Grid textX cellW (esFontSize sc) firstCell lastCell (esBoldRuns sc)
-    (thumbTop, thumbH) = thumbSpan (scroller g rect buf) (esScrollY sc)
-    (thumbLeft, thumbW) = thumbSpan (hscroller g rect buf) (realToFrac (esScrollX sc))
+    textGrid = Grid textX cellW fs firstCell lastCell (esBoldRuns sc)
     (selFrom, selTo) = B.selectionRange buf
     (caretLine, caretCol) = B.cursorPosition buf
-
-    rows = lexed (esLexStart sc) [firstLine .. lastLine]
-    lexed _ [] = []
-    lexed st (ln : rest)
-      | B.isLongLine buf ln =
-          let t = B.lineWindow buf ln firstCell lastCell
-           in ViewRow ln True t [Span (T.length t) TokPlain] : lexed st rest
-      | Just (stIn, t, spans, st') <- IM.lookup ln (esRowMap sc)
-      , stIn == st =
-          ViewRow ln False t spans : lexed st' rest
-      | otherwise =
-          let t = B.lineText buf ln
-              (spans, st') = lexLine (esLang sc) st t
-           in ViewRow ln False t spans : lexed st' rest
-
-    cellIn vr col
-      | rowLong vr = col
-      | otherwise = cellOfCol (rowText vr) col
-
-    band color ln = cellBand textGrid (lineY ln) lineH color
-
-    backdrops = concatMap backdrop rows
-    backdrop vr =
-      let ln = rowLine vr
-          start = B.lineStart buf ln
-          len = B.lineLength buf ln
-          current = [FillRect (Rect x (lineY ln) w lineH) colCurrentLine | esActivePane sc && ln == caretLine && selFrom == selTo]
-          selection
-            | selFrom == selTo || selTo <= start || selFrom > start + len = []
-            | otherwise =
-                let c0 = cellIn vr (max 0 (selFrom - start))
-                    c1 = cellIn vr (min len (selTo - start))
-                    c1' = if selTo > start + len then c1 + 1 else c1
-                 in band colSelection ln c0 c1'
-       in current ++ matches vr ++ selection
-
-    matches vr =
-      let base = if rowLong vr then firstCell else 0
-          n = T.length (esFind sc)
-          apart !_ [] = []
-          apart !from (c : cs) = if c < from then apart from cs else c : apart (c + n) cs
-       in concat
-            [ band colFindMatch (rowLine vr) (cellIn vr (base + c)) (cellIn vr (base + c + n))
-            | c <- apart 0 (B.matchesIn (esMatching sc) (esFind sc) (rowText vr))
-            ]
-
-    indentation vr
-      | rowLong vr = []
-      | otherwise =
-          let lead = T.foldl' (\acc c -> acc + cellsAt acc c) 0 (indentOf (rowText vr))
-              ly = lineY (rowLine vr)
-           in [ FillRect (Rect (fromIntegral (round (cellX c) :: Int)) ly 1 lineH) colIndentGuide
-              | lead >= 2
-              , c <- [0, tabWidth .. min lastCell (lead - 1)]
-              , c >= firstCell
-              ]
-
-    underlines vr =
-      [ FillRect (Rect (cellX c0) (lineY ln + lineH - 2) (fromIntegral (max 1 (c1 - c0)) * cellW) 2) (colDiagnostic sev)
-      | let ln = rowLine vr
-            start = B.lineStart buf ln
-            end = start + B.lineLength buf ln
-      , (i, j, sev) <- esDiagnostics sc
-      , i <= end && j > start
-      , let c0 = cellIn vr (max 0 (i - start))
-            c1 = cellIn vr (min (end - start) (j - start))
-      ]
-
-    texts = concatMap lineOps rows
-    lineOps vr
-      | rowLong vr =
-          [DrawTextStyled (cellX firstCell) (lineY (rowLine vr)) font (T.map (\c -> if c < ' ' then ' ' else c) (rowText vr)) (tokenColor TokPlain) | not (T.null (rowText vr))]
-      | otherwise = codeOps textGrid (lineY (rowLine vr)) (rowText vr) (rowSpans vr)
-
-    gutterCurrent =
-      [ FillRect (Rect ox (lineY caretLine) (ow - 1) lineH) colCurrentLine
-      | esActivePane sc, selFrom == selTo, caretLine >= firstLine, caretLine <= lastLine
-      ]
-
-    barCurrent =
-      [ FillRect (Rect ox (lineY caretLine) ow lineH) colCurrentLine
-      | esActivePane sc, selFrom == selTo, caretLine >= firstLine, caretLine <= lastLine
-      ]
-
-    diagByLine =
-      IM.fromListWith min [(B.lineOf buf i, sev) | (i, _, sev) <- esDiagnostics sc]
-
-    gutterDiagnostics =
-      [ FillRoundedRect (Rect (ox + 1) (lineY ln + 2) 2 (max 2 (lineH - 4))) 1 (colDiagnostic sev)
-      | ln <- [firstLine .. lastLine]
-      , Just sev <- [IM.lookup ln diagByLine]
-      ]
-
-    numbers = [lineNumber textGrid (x + gGutterW g) (lineY ln) (esActivePane sc && ln == caretLine) ln | ln <- [firstLine .. lastLine]]
 
     (blockLine, blockCol) = case esBlock sc of
       Nothing -> (caretLine, caretCol)
       Just off -> let ln = B.lineOf buf off in (ln, off - B.lineStart buf ln)
-    caret =
-      concat
-        [ case esBlock sc of
-            Nothing -> [FillRect (Rect (cellX cell) (lineY blockLine) 2 lineH) colCaret]
-            Just _ ->
-              FillRect (Rect (cellX cell) (lineY blockLine) (fromIntegral (max 1 (cellIn vr (blockCol + 1) - cell)) * cellW) lineH) colCaret
-                : [ DrawTextStyled (cellX cell) (lineY blockLine) font (T.singleton ch) colBackground
-                  | not (rowLong vr)
-                  , blockCol < T.length (rowText vr)
-                  , let ch = T.index (rowText vr) blockCol
-                  , ch > ' '
-                  ]
-        | esCaretOn sc
-        , vr <- rows
-        , rowLine vr == blockLine
-        , let cell = cellIn vr blockCol
-        , cell >= firstCell
-        , cell <= lastCell
-        ]
 
     menuOps m =
       FillRect (Rect (px + 2) (py + 2) panelW panelH) colMenuShadow
@@ -402,7 +509,6 @@ drawEditor which sc own@(Rect ox oy ow oh) =
         menuRect = Rect px py panelW panelH
         rowY k = py + 1 + fromIntegral (k :: Int) * lineH
         prefixLen = T.length (cmTyped m)
-        boldFont = TextFont (esFontSize sc) FontMono WeightSemiBold FontStyleNormal DecorationNone False
         menuRow k i =
           let c = shown V.! i
               picked = i == cmPicked m
@@ -414,8 +520,8 @@ drawEditor which sc own@(Rect ox oy ow oh) =
            in [FillRect (Rect (px + 1) (rowY k) (panelW - 2) lineH) colMenuPicked | picked]
                 ++ [FillRect (Rect (px + 1) (rowY k) 2 lineH) colCaret | picked]
                 ++ [DrawTextStyled wordX (rowY k) boldFont pre colMenuMatch | not (T.null pre)]
-                ++ [DrawTextStyled (wordX + fromIntegral (T.length pre) * cellW) (rowY k) font rest (tokenColor TokPlain) | not (T.null rest)]
-                ++ [DrawTextStyled noteX (rowY k) font noteTxt colGutterText | not (T.null noteTxt)]
+                ++ [DrawTextStyled (wordX + fromIntegral (T.length pre) * cellW) (rowY k) normalFont rest (tokenColor TokPlain) | not (T.null rest)]
+                ++ [DrawTextStyled noteX (rowY k) normalFont noteTxt colGutterText | not (T.null noteTxt)]
         menuThumb
           | total <= showing = []
           | otherwise =
@@ -423,10 +529,3 @@ drawEditor which sc own@(Rect ox oy ow oh) =
                   lane = max 6 (trackH * fromIntegral showing / fromIntegral total)
                   top = py + 2 + (trackH - lane) * fromIntegral firstRow / fromIntegral (total - showing)
                in [FillRect (Rect (px + panelW - 4) top 2 lane) colThumb]
-
-data ViewRow = ViewRow
-  { rowLine :: !Int
-  , rowLong :: !Bool
-  , rowText :: !Text
-  , rowSpans :: ![Span]
-  }

@@ -4,18 +4,22 @@ module Ned.View.Tree
   ) where
 
 import Control.Monad (void, when)
+import Control.Monad.ST (runST)
 import Data.ByteString (ByteString)
-import Data.Primitive.SmallArray (SmallArray, indexSmallArray, sizeofSmallArray, smallArrayFromList)
+import Data.Char (chr, ord)
+import Data.Primitive.PrimArray (PrimArray, indexPrimArray, newPrimArray, sizeofPrimArray, unsafeFreezePrimArray, writePrimArray)
+import Data.Primitive.SmallArray (SmallArray, indexSmallArray, sizeofSmallArray)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Foreign as TF
+import qualified Data.Text.Unsafe as TU
 import NanoUI hiding (Row)
 import NanoUI.Monad (nextId)
 import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), customWidgetWithId, defaultCustomWidgetSpec)
 import Ned.Editor.Vim (Request)
 import Ned.FileTree
-import Ned.Theme (TreeColors (..), ghostButtonStyle, languageTint, treeColors)
+import Ned.Theme (TreeColors (..), ghostButtonStyle, tintColor, treeColors)
 import Ned.Widget
-import System.FilePath (equalFilePath)
 
 fileTreePanel ::
   ((Layout -> Layout) -> NanoUI Bool -> NanoUI Bool) ->
@@ -57,21 +61,34 @@ switchWorkspaceIcon =
 treeRows :: Rect -> Bool -> Bool -> Maybe FilePath -> FileTree -> NanoUI (Response, FileTree, Maybe FilePath, [Request])
 treeRows rect vim wantFocus current ft0 = do
   wid <- nextId
-  lineH <- rowHeight <$> uiFontMetrics
+  fm <- uiFontMetrics
+  let lineH = rowHeight fm
 
   when wantFocus (holdFocus wid)
   tf <- treeFrame vim wantFocus rect lineH ft0
   -- Request text input when Vim keys are active so typed characters reach the tree.
   when vim (void (useInputMethod wid InputNormal (Rect (rectX rect) (rectY rect) 1 lineH)))
   let ft1 = tfTree tf
+      rows1 = ftRows ft1
+      ver1 = ftVersion ft1
+      fmH = fmLineHeight fm
+      (wVer, wH, cachedEllW, cachedAscii, cachedW) = ftRowMetrics ft1
+      cacheValid = wVer == ver1 && wH == fmH && sizeofPrimArray cachedW == sizeofSmallArray rows1 && sizeofPrimArray cachedAscii == 128
+      (!ellW, !asciiAdv, !rowWidths)
+        | cacheValid = (cachedEllW, cachedAscii, cachedW)
+        | otherwise = measureRowMetrics fm rows1
+      ft2 = if cacheValid then ft1 else ft1 {ftRowMetrics = (ver1, fmH, ellW, asciiAdv, rowWidths)}
       scene =
         TreeScene
-          { tsRows = ftRows ft1
-          , tsVersion = ftVersion ft1
-          , tsScroll = ftScroll ft1
+          { tsRows = rows1
+          , tsEllipsisW = ellW
+          , tsAsciiAdv = asciiAdv
+          , tsRowWidths = rowWidths
+          , tsVersion = ver1
+          , tsScroll = ftScroll ft2
           , tsLineH = lineH
           , tsViewRows = tfViewRows tf
-          , tsSelected = ftSelected ft1
+          , tsSelected = ftSelected ft2
           , tsCurrent = current
           , tsHovered = tfHovered tf
           , tsFocused = wantFocus
@@ -90,10 +107,33 @@ treeRows rect vim wantFocus current ft0 = do
         , widgetDamageSlop = 0
         , widgetTrackPointer = True
         }
-  pure (resp, ft1, tfOpened tf, tfRequest tf)
+  pure (resp, ft2, tfOpened tf, tfRequest tf)
+
+measureRowMetrics :: FontMetrics -> SmallArray Row -> (Float, PrimArray Float, PrimArray Float)
+measureRowMetrics fm rows = (ellW, asciiAdv, widths)
+  where
+    !ellW = lineWidth fm "\x2026"
+    !asciiAdv = runST $ do
+      arr <- newPrimArray 128
+      let go !c
+            | c >= 128 = unsafeFreezePrimArray arr
+            | otherwise = writePrimArray arr c (lineWidth fm (T.singleton (chr c))) >> go (c + 1)
+      go 0
+    !widths = runST $ do
+      let !n = sizeofSmallArray rows
+      arr <- newPrimArray n
+      let go !i
+            | i >= n = unsafeFreezePrimArray arr
+            | otherwise = do
+                writePrimArray arr i (lineWidth fm (rowName (indexSmallArray rows i)))
+                go (i + 1)
+      go 0
 
 data TreeScene = TreeScene
   { tsRows :: !(SmallArray Row)
+  , tsEllipsisW :: !Float
+  , tsAsciiAdv :: !(PrimArray Float)
+  , tsRowWidths :: !(PrimArray Float)
   , tsVersion :: !Int
   , tsScroll :: !Double
   , tsLineH :: !Float
@@ -118,69 +158,95 @@ treeSceneKey sc =
     ]
 
 drawTree :: CustomDrawContext -> TreeScene -> Rect -> SmallArray DrawOp
-drawTree cdc sc rect@(Rect x y w h) =
-  smallArrayFromList (FillRect rect (tcPanel tc) : concatMap rowOps [first .. last'] ++ bar)
+drawTree cdc sc rect@(Rect x y w h) = runST $ do
+  let !visCount = max 0 (last' - first + 1)
+  buf <- newOpBuf (2 + visCount * 8)
+  pushOp buf (FillRect rect (tcPanel tc))
+  let go !i
+        | i > last' = pure ()
+        | otherwise = do
+            let r = indexSmallArray rows i
+                !ry = rowY i
+                !depth = rowDepth r
+                !indent = rowPad + fromIntegral depth * treeIndent
+                !selected = maybe False (== rowKey r) selKey
+                !isCurrent = maybe False (== rowKey r) curKey
+                rowRect = Rect x ry (w - lane) lineH
+            if selected
+              then pushOp buf (rowBand rowRect (if tsFocused sc then tcPicked tc else tcPickedAway tc))
+              else when (tsHovered sc == i) $ pushOp buf (rowBand rowRect (tcHover tc))
+            let emitSpines !k
+                  | k >= depth = pure ()
+                  | otherwise = do
+                      pushOp buf (FillRect (Rect (rule k) ry 1 lineH) (tcSpine tc))
+                      emitSpines (k + 1)
+            emitSpines 0
+            when isCurrent $ pushOp buf (markOp rowRect (tcCurrent tc))
+            let !cy = ry + lineH / 2
+            if rowDir r
+              then do
+                emitChevron buf (x + indent + treeChevron / 2) cy (rowOpen r) (tcMuted tc)
+                emitFolderIcon buf (x + indent + treeChevron) cy (if rowOpen r then tcName tc else tcMuted tc)
+              else emitFileIcon buf (x + indent + treeChevron) cy (tintColor theme (rowTint r))
+            let !tx = x + indent + treeChevron + rowIcon
+                !avail = w - (tx - x) - rowPad - lane
+                (!fnt, !color)
+                  | isCurrent = (rowFontBold, tcCurrent tc)
+                  | rowDir r = (rowFontBold, if rowOpen r then tcName tc else tcMuted tc)
+                  | otherwise = (rowFontNormal, tcName tc)
+                !fullW = if i < sizeofPrimArray rowWs then indexPrimArray rowWs i else lineWidth fm (rowName r)
+                labelTxt = if avail <= 0 then T.empty else if fullW <= avail then rowName r else elideFast fm (tsEllipsisW sc) (tsAsciiAdv sc) avail fullW (rowName r)
+            pushOp buf (DrawTextStyled tx (textY ry) fnt labelTxt color)
+            go (i + 1)
+  go first
+  when (lane > 0) $ do
+    let (thumbTop, thumbH) = thumbSpan (treeScroller rect count (tsViewRows sc)) (tsScroll sc)
+    pushOp buf $
+      FillRoundedRect
+        (Rect (x + w - treeBarW + 2) (y + thumbTop + 2) (treeBarW - 4) (thumbH - 4))
+        rounding
+        (if tsThumbHot sc then tcThumbHot tc else tcThumb tc)
+  freezeOpBuf buf
   where
     theme = cdcTheme cdc
     tc = treeColors theme
     fm = cdcFont cdc
-    lineH = tsLineH sc
+    !lineH = tsLineH sc
     rows = tsRows sc
-    count = sizeofSmallArray rows
-    first = max 0 (floor (tsScroll sc))
-    last' = min (count - 1) (first + ceiling (h / lineH))
-    yOff = realToFrac (fromIntegral first - tsScroll sc) * lineH
+    rowWs = tsRowWidths sc
+    !count = sizeofSmallArray rows
+    !first = max 0 (floor (tsScroll sc))
+    !last' = min (count - 1) (first + ceiling (h / lineH))
+    !yOff = realToFrac (fromIntegral first - tsScroll sc) * lineH
     rowY i = y + yOff + fromIntegral (i - first) * lineH
     textY ry = ry + (lineH - fmLineHeight fm) / 2
-    font weight = TextFont 0 FontRegular weight FontStyleNormal DecorationNone False
-    lane = if fromIntegral count > tsViewRows sc then treeBarW else 0
+    rowFontNormal = TextFont 0 FontRegular WeightNormal FontStyleNormal DecorationNone False
+    rowFontBold = TextFont 0 FontRegular WeightSemiBold FontStyleNormal DecorationNone False
+    !lane = if fromIntegral count > tsViewRows sc then treeBarW else 0
+    !selKey = pathKey <$> tsSelected sc
+    !curKey = pathKey <$> tsCurrent sc
+    rule k = fromIntegral (round (x + rowPad + fromIntegral k * treeIndent + treeChevron / 2) :: Int)
 
-    rowOps i =
-      let r = indexSmallArray rows i
-          ry = rowY i
-          indent = rowPad + fromIntegral (rowDepth r) * treeIndent
-          selected = maybe False (equalFilePath (rowPath r)) (tsSelected sc)
-          isCurrent = maybe False (equalFilePath (rowPath r)) (tsCurrent sc)
-          rowRect = Rect x ry (w - lane) lineH
-          backdrop
-            | selected = [rowBand rowRect (if tsFocused sc then tcPicked tc else tcPickedAway tc)]
-            | tsHovered sc == i = [rowBand rowRect (tcHover tc)]
-            | otherwise = []
-          spine = [FillRect (Rect (rule k) ry 1 lineH) (tcSpine tc) | k <- [0 .. rowDepth r - 1]]
-          rule k = fromIntegral (round (x + rowPad + fromIntegral k * treeIndent + treeChevron / 2) :: Int)
-          mark = [markOp rowRect (tcCurrent tc) | isCurrent]
-          cy = ry + lineH / 2
-          chevron
-            | not (rowDir r) = []
-            | otherwise = chevronOps (x + indent + treeChevron / 2) cy (rowOpen r) (tcMuted tc)
-          icon
-            | rowDir r = folderIcon (x + indent + treeChevron) cy (if rowOpen r then tcName tc else tcMuted tc)
-            | otherwise = fileIcon (x + indent + treeChevron) cy (languageTint theme (rowPath r))
-          tx = x + indent + treeChevron + rowIcon
-          avail = w - (tx - x) - rowPad - lane
-          (weight, color)
-            | isCurrent = (WeightSemiBold, tcCurrent tc)
-            | rowDir r = (WeightSemiBold, if rowOpen r then tcName tc else tcMuted tc)
-            | otherwise = (WeightNormal, tcName tc)
-       in backdrop ++ spine ++ mark ++ chevron ++ icon ++ [DrawTextStyled tx (textY ry) (font weight) (elide fm avail (rowName r)) color]
-
-    bar
-      | lane <= 0 = []
-      | otherwise =
-          let (thumbTop, thumbH) = thumbSpan (treeScroller rect count (tsViewRows sc)) (tsScroll sc)
-           in [ FillRoundedRect
-                  (Rect (x + w - treeBarW + 2) (y + thumbTop + 2) (treeBarW - 4) (thumbH - 4))
-                  rounding
-                  (if tsThumbHot sc then tcThumbHot tc else tcThumb tc)
-              ]
-
-elide :: FontMetrics -> Float -> Text -> Text
-elide fm avail name
+-- | Fast single-pass elision using precomputed ASCII glyph advances when the
+-- filename is ASCII, falling back to 'lineWidth' for non-ASCII names.
+elideFast :: FontMetrics -> Float -> PrimArray Float -> Float -> Float -> Text -> Text
+elideFast fm !ellW asciiAdv !avail !full name
   | avail <= 0 = T.empty
   | full <= avail = name
+  | avail <= ellW = ellipsis
+  | sizeofPrimArray asciiAdv == 128 && T.isAscii name =
+      let !limit = avail - ellW
+          !byteLen = TF.lengthWord8 name
+          scan !acc !chars !off
+            | off >= byteLen = chars
+            | otherwise =
+                let !(TU.Iter c step) = TU.iter name off
+                    !w = indexPrimArray asciiAdv (ord c)
+                 in if acc + w > limit then chars else scan (acc + w) (chars + 1) (off + step)
+          !fit = scan 0 0 0
+       in if fit <= 0 then ellipsis else T.take fit name <> ellipsis
   | otherwise = go (min (T.length name - 1) (max 1 (floor (avail / max 1 (full / fromIntegral (T.length name))))))
   where
-    full = lineWidth fm name
     ellipsis = "\x2026"
     go n
       | n <= 0 = ellipsis

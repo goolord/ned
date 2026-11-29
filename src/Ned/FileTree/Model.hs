@@ -4,6 +4,7 @@ module Ned.FileTree.Model
   , Row (..)
   , Drag (..)
   , newFileTree
+  , pathKey
   , rootName
   , loadPending
   , setRoot
@@ -25,19 +26,23 @@ import Data.Char (toLower)
 import Data.Foldable (toList)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
+import Data.Primitive.PrimArray (PrimArray, emptyPrimArray)
 import Data.Primitive.SmallArray (SmallArray, emptySmallArray, indexSmallArray, sizeofSmallArray, smallArrayFromList)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import Ned.Theme (LangTint (..), langTintFor)
 import System.Directory (doesDirectoryExist, listDirectory)
-import System.FilePath (equalFilePath, normalise, takeDirectory, takeFileName, (</>))
+import System.FilePath (dropTrailingPathSeparator, equalFilePath, normalise, takeDirectory, takeFileName, (</>))
 
 data Row = Row
   { rowPath :: !FilePath
+  , rowKey :: !FilePath
   , rowName :: !Text
   , rowDepth :: !Int
   , rowDir :: !Bool
   , rowOpen :: !Bool
+  , rowTint :: !LangTint
   }
   deriving (Eq)
 
@@ -52,6 +57,8 @@ data FileTree = FileTree
   , ftRead :: !(M.Map FilePath [(Text, Bool)]) -- ^ Cached directory listings: (name, isDir).
   , ftPending :: ![FilePath]                   -- ^ Open directories awaiting disk read.
   , ftRows :: !(SmallArray Row)
+  , ftRowMetrics :: !(Int, Float, Float, PrimArray Float, PrimArray Float)
+    -- ^ Cached @(ftVersion, lineH, ellipsisW, asciiAdvances, nameWidths)@ for zero-alloc elision.
   , ftVersion :: !Int
   , ftScroll :: !Double
   , ftSelected :: !(Maybe FilePath)
@@ -74,6 +81,7 @@ newFileTree root =
     , ftRead = M.empty
     , ftPending = [root]
     , ftRows = emptySmallArray
+    , ftRowMetrics = (-1, 0, 0, emptyPrimArray, emptyPrimArray)
     , ftVersion = 0
     , ftScroll = 0
     , ftSelected = Nothing
@@ -93,17 +101,21 @@ caseless :: Bool
 caseless = equalFilePath "a" "A"
 
 pathKey :: FilePath -> FilePath
-pathKey p = if caseless then map toLower (normalise p) else normalise p
+pathKey p =
+  let norm = dropTrailingPathSeparator (normalise p)
+   in if caseless then map toLower norm else norm
 
 rebuild :: FileTree -> FileTree
 rebuild ft = ft {ftRows = smallArrayFromList (children 0 (ftRoot ft)), ftVersion = ftVersion ft + 1}
   where
     children depth dir =
       concat
-        [ Row path name depth isDir open : if open then children (depth + 1) path else []
+        [ Row path key name depth isDir open tint : if open then children (depth + 1) path else []
         | (name, isDir) <- M.findWithDefault [] (pathKey dir) (ftRead ft)
         , let path = dir </> T.unpack name
-              open = isDir && S.member (pathKey path) (ftOpen ft)
+              key = pathKey path
+              open = isDir && S.member key (ftOpen ft)
+              tint = if isDir then TintMuted else langTintFor path
         ]
 
 readDir :: FilePath -> IO [(Text, Bool)]
@@ -182,14 +194,14 @@ toggle path ft
     k = pathKey path
 
 selectedRow :: FileTree -> Int
-selectedRow ft = maybe (-1) (`go` 0) (ftSelected ft)
+selectedRow ft = maybe (-1) (\p -> go (pathKey p) 0) (ftSelected ft)
   where
     rows = ftRows ft
     n = sizeofSmallArray rows
-    go p i
+    go !k !i
       | i >= n = -1
-      | equalFilePath (rowPath (indexSmallArray rows i)) p = i
-      | otherwise = go p (i + 1)
+      | rowKey (indexSmallArray rows i) == k = i
+      | otherwise = go k (i + 1)
 
 selectRow :: Int -> FileTree -> FileTree
 selectRow i ft = maybe ft (\r -> ft {ftSelected = Just (rowPath r), ftReveal = True}) (rowAt (ftRows ft) i)

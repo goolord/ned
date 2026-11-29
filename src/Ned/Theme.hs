@@ -38,6 +38,9 @@ module Ned.Theme
   , closeRed
   , TreeColors (..)
   , treeColors
+  , LangTint (..)
+  , langTintFor
+  , tintColor
   , languageTint
   , vimModeColor
   ) where
@@ -194,15 +197,59 @@ treeColors theme =
   where
     surface = themePanel theme
 
+-- | Precomputed file-icon tint family stored on tree rows to avoid per-frame path parsing.
+data LangTint
+  = TintPurple
+  | TintOrange
+  | TintYellow
+  | TintGreen
+  | TintRed
+  | TintMuted
+  deriving (Eq, Show)
+
+langTintFor :: FilePath -> LangTint
+langTintFor path = case langName (languageFor path) of
+  "Haskell" -> TintPurple
+  "Cabal" -> TintPurple
+  "Dhall" -> TintPurple
+  "Nix" -> TintPurple
+  "C" -> TintOrange
+  "C++" -> TintOrange
+  "C#" -> TintOrange
+  "Rust" -> TintOrange
+  "Go" -> TintOrange
+  "Zig" -> TintOrange
+  "Java" -> TintOrange
+  "JavaScript" -> TintYellow
+  "TypeScript" -> TintYellow
+  "Python" -> TintYellow
+  "Lua" -> TintYellow
+  "Shell" -> TintYellow
+  "PowerShell" -> TintYellow
+  "SQL" -> TintYellow
+  "JSON" -> TintGreen
+  "TOML" -> TintGreen
+  "YAML" -> TintGreen
+  "XML" -> TintGreen
+  "CSS" -> TintGreen
+  "HTML" -> TintGreen
+  "Dockerfile" -> TintGreen
+  "Makefile" -> TintGreen
+  "Markdown" -> TintRed
+  _ -> TintMuted
+
+tintColor :: Theme -> LangTint -> Color
+tintColor theme = \case
+  TintPurple -> themePurple theme
+  TintOrange -> themeOrange theme
+  TintYellow -> themeYellow theme
+  TintGreen -> themeGreen theme
+  TintRed -> themeRed theme
+  TintMuted -> themeMuted theme
+
 -- | File icon tint grouped by language family.
 languageTint :: Theme -> FilePath -> Color
-languageTint theme path = case langName (languageFor path) of
-  l | l `elem` ["Haskell", "Cabal", "Dhall", "Nix"] -> themePurple theme
-  l | l `elem` ["C", "C++", "C#", "Rust", "Go", "Zig", "Java"] -> themeOrange theme
-  l | l `elem` ["JavaScript", "TypeScript", "Python", "Lua", "Shell", "PowerShell", "SQL"] -> themeYellow theme
-  l | l `elem` ["JSON", "TOML", "YAML", "XML", "CSS", "HTML", "Dockerfile", "Makefile"] -> themeGreen theme
-  "Markdown" -> themeRed theme
-  _ -> themeMuted theme
+languageTint theme = tintColor theme . langTintFor
 
 -- | Status bar color for each Vim mode.
 vimModeColor :: Theme -> Mode -> Color

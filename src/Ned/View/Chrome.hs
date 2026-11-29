@@ -88,16 +88,16 @@ menus :: IORef App -> App -> NanoUI [Rect]
 menus ref app = do
   theme <- uiTheme
   let idleFg = lerpColor (themeMuted theme) (styleFg (themePanel theme)) 0.65
-      entry (title, body) = do
+      entry title = do
         let isOpen = open == title
         btn <- menuButtonWith' (fillH . (if isOpen then id else fontColor idleFg)) title isOpen
         let cfg = (defaultPopupConfig (AnchorRect (respRect btn))) {popupPlacement = PlacementBelow, popupOffset = 0}
         when (respClicked btn) (setOpen (if isOpen then "" else title))
         when (not isOpen && not (T.null open) && respHovered btn) (setOpen title)
-        (popupResp, _) <- popup' (constVar isOpen) cfg (columnWith (tight . gap 0) body)
+        (popupResp, _) <- popup' (constVar isOpen) cfg (if isOpen then columnWith (tight . gap 0) (appMenuBody ref app title) else pure ())
         when (respClicked popupResp) (setOpen "")
         pure (respRect btn)
-  traverse entry (appMenus ref app)
+  traverse entry ["File", "Edit", "View"]
   where
     open = appOpenMenu app
     setOpen m = modifyApp ref (\a -> a {appOpenMenu = m})
@@ -110,8 +110,12 @@ menuEntry ref ok lbl chord action
 menuRow :: IORef App -> Text -> Maybe Shortcut -> NanoUI () -> NanoUI ()
 menuRow ref = menuEntry ref True
 
-appMenus :: IORef App -> App -> [(Text, NanoUI ())]
-appMenus ref app = [("File", fileMenu), ("Edit", editMenu), ("View", viewMenu)]
+appMenuBody :: IORef App -> App -> Text -> NanoUI ()
+appMenuBody ref app = \case
+  "File" -> fileMenu
+  "Edit" -> editMenu
+  "View" -> viewMenu
+  _ -> pure ()
   where
     item = menuRow ref
     buf0 = edBuffer (appEditor app)

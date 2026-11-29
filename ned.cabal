@@ -25,9 +25,10 @@ common extensions
 common ghc-options
     ghc-options: -Wall -Widentities
 
--- Single capability with a 64 MB nursery; -I0 disables idle GC wakeups.
+-- Non-moving major GC collects the old generation concurrently; a 16 MB
+-- nursery bounds minor-GC pauses to ~1-2 ms, and -I0 disables idle GC wakeups.
 common rts-options
-    ghc-options: -rtsopts -threaded "-with-rtsopts=-N1 -A64m -I0"
+    ghc-options: -rtsopts -threaded "-with-rtsopts=-N1 -A16m -I0 --nonmoving-gc"
 
 library
     import:           extensions

@@ -1,3 +1,6 @@
+-- ned needs GHC 9.14 (base ^>=4.22), whatever ghc is first on PATH.
+with-compiler: ghc-9.14
+
 -- Local development: ned against the nano-ui checkout beside it.
 packages: .
 packages: ned-fzf

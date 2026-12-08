@@ -130,6 +130,8 @@ appMenuBody ref app = \case
       item "Save" (Just chordSave) (save ref False)
       item "Save As..." (Just chordSaveAs) (save ref True)
       menuSeparator
+      item "Settings..." (Just chordSettings) (openSettingsFile ref)
+      menuSeparator
       item "Close Tab" (bound chordCloseTab) (closeTab ref (appDocKey app))
       item "Exit" (Just chordQuit) (guarded ref PendingQuit)
     editMenu = do

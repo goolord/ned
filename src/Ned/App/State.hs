@@ -216,6 +216,7 @@ data App = App
   , appConfig :: !Config
   , appConfigPath :: !(Maybe FilePath)
   , appConfigSeen :: !Int
+  , appFontFamilies :: !(Maybe [Text])
   , appServers :: !Servers
   , appAnswers :: !(IORef [App -> IO App]) -- ^ Queued LSP thread callbacks applied on the next frame.
   , appSync :: !Latest
@@ -309,6 +310,7 @@ newApp cfg = do
       , appConfig = cfg
       , appConfigPath = Nothing
       , appConfigSeen = 0
+      , appFontFamilies = Nothing
       , appServers = servers
       , appAnswers = answers
       , appSync = sync

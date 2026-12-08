@@ -22,7 +22,7 @@ import NanoUI
 import NanoUI.Input (inputKeysElem)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
-import Ned.Complete (Source, bufferSource, keywordSource, settleCompletion)
+import Ned.Complete (Contextual, Source, bufferSource, keywordSource, settleCompletion)
 import Ned.Editor.Geometry
 import Ned.Editor.Keys
 import Ned.Editor.Types
@@ -41,8 +41,8 @@ data EditorFrame = EditorFrame
   , efBlock :: !(Maybe Int) -- ^ Character offset of Vim's block caret, if active.
   }
 
-editorFrame :: Bool -> Source -> Rect -> Float -> FontMetrics -> Editor -> NanoUI EditorFrame
-editorFrame focused others rect cellW fm ed0 = do
+editorFrame :: Bool -> Contextual -> Source -> Rect -> Float -> FontMetrics -> Editor -> NanoUI EditorFrame
+editorFrame focused contextual others rect cellW fm ed0 = do
   inp <- askInput
   now <- uiTime
 
@@ -51,7 +51,7 @@ editorFrame focused others rect cellW fm ed0 = do
       typing = maybe True ((== Insert) . vimMode)
       sourceFor b = bufferSource lang b <> others <> keywordSource lang
       completed
-        | focused && typing (edVim ed0) = completionKeys (isJust (edVim ed0)) inp sourceFor lang (edCompletion ed0) buf0
+        | focused && typing (edVim ed0) = completionKeysWith contextual (isJust (edVim ed0)) inp sourceFor lang (edCompletion ed0) buf0
         | otherwise = Nothing
   (vim1, buf1, menu1) <- case completed of
     Just (menu, buf) -> pure (edVim ed0, buf, menu)

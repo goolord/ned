@@ -99,6 +99,7 @@ defaultConfigText =
     , "  -- UI scale multiplier (0.0 follows display DPI)."
     , ", scale = 1.0"
     , "  -- Font family (e.g. Some \"Inter\") or path to a .ttf/.otf file; None Text uses the default."
+    , "  -- Press Tab inside quotes (Some \"\") to list and filter installed fonts; press K on a field for docs."
     , ", uiFont = None Text"
     , "  -- Monospace buffer font family or font file path."
     , ", bufferFont = None Text"
@@ -110,7 +111,7 @@ defaultConfigText =
     , ", showIndentation = True"
     , "  -- Shell command prefix used to launch language servers."
     , ", languageServerShell = " <> (if isWindows then "[ \"cmd\", \"/c\" ]" else "[ \"sh\", \"-c\" ]")
-    , "  -- Language servers keyed by status-bar language name."
+    , "  -- Language servers keyed by status-bar language name (press Tab inside \"\" to list languages)."
     , ", languageServers ="
     , "  [ { language = \"Haskell\", command = \"haskell-language-server-wrapper --lsp\" } ]"
     , "  -- Per-project overrides (root, languageServerShell, languageServers)."

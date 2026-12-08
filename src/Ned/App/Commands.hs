@@ -55,6 +55,7 @@ module Ned.App.Commands
   , chordGoto
   , chordTree
   , chordCommandPalette
+  , chordSettings
   , chordMarkdownPreview
   , chordZoomIn
   , chordZoomOut
@@ -79,6 +80,7 @@ module Ned.App.Commands
     -- * Config and views
   , takeReading
   , fontFor
+  , ensureFontFamilies
   , toggleTree
   , openCommandPalette
   , openWorkspaceModal
@@ -102,7 +104,7 @@ module Ned.App.Commands
   ) where
 
 import Control.Concurrent (forkIO)
-import Control.Exception (SomeException, displayException, try)
+import Control.Exception (SomeException, catch, displayException, evaluate, try)
 import Control.Monad (foldM, unless, void, when)
 import Data.Foldable (for_)
 import Data.Function ((&))
@@ -123,6 +125,7 @@ import Ned.App.State
 import Ned.App.Workspace (buildWorkspaceEntries, initialWorkspaceState, saveWorkspaceHistory)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
+import Ned.Complete.Config (configHover, isConfigFile, prepareFontList)
 import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), Reading, configPath, settingsFor)
 import Ned.Editor
 import qualified Ned.Editor.Vim as V
@@ -353,9 +356,10 @@ chordZoomIn = K.cmdOrCtrl <> K.key '='
 chordZoomOut = K.cmdOrCtrl <> K.key '-'
 chordZoomReset = K.cmdOrCtrl <> K.key '0'
 
-chordDefinition, chordCommandPalette, chordMarkdownPreview :: K.Shortcut
+chordDefinition, chordCommandPalette, chordSettings, chordMarkdownPreview :: K.Shortcut
 chordDefinition = K.cmdOrCtrl <> K.key ']'
 chordCommandPalette = K.cmdOrCtrl <> K.shift <> K.key 'p'
+chordSettings = K.cmdOrCtrl <> K.key ','
 chordMarkdownPreview = K.cmdOrCtrl <> K.shift <> K.key 'm'
 
 -- | Chords yielded to Vim when Vim mode is enabled (still reachable via menus/leader/Ex).
@@ -470,6 +474,20 @@ fontFor fallback = \case
     | FontSearch names <- fallback -> FontSearch (name : names)
     | otherwise -> FontSearch [name]
 
+-- | Lazily load and cache curated installed font families for @config.dhall@ completion and hover.
+ensureFontFamilies :: IORef App -> NanoUI [Text]
+ensureFontFamilies ref =
+  appFontFamilies <$> readApp ref >>= \case
+    Just cached -> pure cached
+    Nothing -> do
+      fonts <- liftIO $ do
+        raw <- listFontFamilies `catch` \(_ :: SomeException) -> pure []
+        let curated = prepareFontList raw
+        _ <- evaluate (foldr seq () curated)
+        pure curated
+      modifyApp ref (\a -> a {appFontFamilies = Just fonts})
+      pure fonts
+
 toggleTree :: IORef App -> NanoUI ()
 toggleTree ref = modifyApp ref $ \a -> a {appTreeShown = not (appTreeShown a), appTreeFocus = False}
 
@@ -497,7 +515,7 @@ commandPaletteCommands ref app =
       , bound "Open File..." chordOpen (openDialog ref)
       , bound "Open Workspace..." chordOpenWorkspace (openWorkspaceModal ref)
       , bound "Open Directory..." chordOpenDir (openDirectoryDialog ref)
-      , plain "Open Settings File" (openSettingsFile ref)
+      , bound "Open Settings File" chordSettings (openSettingsFile ref)
       , bound "Find File..." chordFindFile (openPicker ref P.fileSource)
       , bound "Save" chordSave (save ref False)
       , bound "Save As..." chordSaveAs (save ref True)
@@ -591,7 +609,18 @@ gotoDefinition ref = askServer ref $ \s path pos ->
 
 showHover :: IORef App -> NanoUI ()
 showHover ref = do
-  at <- hoverAt <$> readApp ref
+  a <- readApp ref
+  let at = hoverAt a
+  if isConfigFile (appConfigPath a) (appPath a)
+    then do
+      fonts <- ensureFontFamilies ref
+      case configHover fonts (edBuffer (appEditor a)) of
+        Just md -> modifyApp ref (\a' -> a' {appStatus = "", appHover = Just (at, TipDoc (parseMarkdown md))})
+        Nothing -> askHover ref at
+    else askHover ref at
+
+askHover :: IORef App -> (Int, Int, Int) -> NanoUI ()
+askHover ref at =
   askServer ref $ \s path pos ->
     Lsp.hover s path pos <&> \r a -> pure $ case r of
       Nothing -> a {appStatus = "Nothing to show here"}

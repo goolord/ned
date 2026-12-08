@@ -870,6 +870,37 @@ selftestIn dir mfile say = do
     openedCfgPath <- appPath <$> getApp
     assert (maybe False (equalFilePath cfgFile) openedCfgPath) ("Open Settings File opened " <> show openedCfgPath)
     FT.ftRoot . appTree <$> getApp >>= \r -> assert (equalFilePath r treeRootBeforeCfg) "Open Settings File changed file tree root"
+
+    -- Built-in config.dhall font/field completion and K hover ----------------
+    modApp (\a -> a {appEditor = (appEditor a) {edBuffer = B.setCursor False 17 (B.fromText "{ uiFont = Some \"\"\n, bufferFont = Some \"mono\"\n, languageServers = [ { language = \"\", command = \"\" } ]\n}\n")}}) >> idle
+    key plain KeyTab >> idle
+    edCompletion . appEditor <$> getApp >>= \case
+      Just cm -> assert (maybe False ((== "font") . candNote) (cmShown cm V.!? 0)) "Tab inside uiFont quotes did not list installed fonts"
+      Nothing -> do
+        line0 <- flip B.lineText 0 . edBuffer . appEditor <$> getApp
+        assert ("Some \"Inter\"" `T.isInfixOf` line0) "Tab inside uiFont quotes neither opened font menu nor inserted Inter"
+    shot "20b-config-font-complete.bmp"
+    ctrlChord 'e' >> idle
+
+    -- Substring font completion inside bufferFont = Some "mono|"
+    modApp (\a -> let b = edBuffer (appEditor a) in a {appEditor = (appEditor a) {edBuffer = B.setCursor False (B.lineStart b 1 + 25) b}}) >> idle
+    key plain KeyTab >> idle
+    shot "20c-config-mono-complete.bmp"
+    key plain KeyEnter >> idle
+
+    -- Vim K hover on uiFont in config.dhall (no external LSP required)
+    vimOn True >> idle
+    modApp (\a -> let b = edBuffer (appEditor a) in a {appEditor = (appEditor a) {edBuffer = B.setCursor False 4 b}}) >> idle
+    typed "K" >> idle
+    appHover <$> getApp >>= \h -> assert (isJust h) "K on uiFont in config.dhall did not open built-in hover"
+    shot "20d-config-hover.bmp"
+    modApp (\a -> a {appHover = Nothing})
+    vimOn False >> idle
+
+    modApp (\a -> a {appEditor = (appEditor a) {edBuffer = B.markSaved (edBuffer (appEditor a))}})
+    modApp (\a -> closeDoc (appDocKey a) a)
+    chord ',' >> idle
+    appPath <$> getApp >>= \p -> assert (maybe False (equalFilePath cfgFile) p) ("Ctrl+, opened " <> show p)
     modApp (\a -> closeDoc (appDocKey a) a)
     modApp (\a -> a {appConfigPath = Nothing}) >> idle
 

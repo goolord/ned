@@ -91,6 +91,7 @@ appBindings ref =
   , (chordGoto, openBar ref BarGoto)
   , (chordTree, toggleTree ref)
   , (chordCommandPalette, openCommandPalette ref)
+  , (chordSettings, openSettingsFile ref)
   , (chordMarkdownPreview, toggleMarkdownPreview ref)
   , (chordFindFile, openPicker ref fileSource)
   , (chordDefinition, gotoDefinition ref)

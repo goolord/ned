@@ -18,7 +18,7 @@ import NanoUI.Monad (nextId)
 import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), KeyClaim (..), customWidgetWithId, defaultCustomWidgetSpec)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
-import Ned.Complete (Candidate (..), Completion (..), Source, menuLimit)
+import Ned.Complete (Candidate (..), Completion (..), Contextual, Source, matchSpan, menuLimit)
 import Ned.Editor
 import Ned.Editor.Geometry
 import Ned.Editor.Types (CachedRow (..))
@@ -30,8 +30,8 @@ import Ned.Widget (copyOpArray, freezeOpBuf, newOpBuf, pushOp, thumbSpan)
 
 -- | Render the editor as four custom widgets (so cursor shape updates per region),
 -- returning its response, updated state, and caret rectangle for popups/IME.
-editorView :: Rect -> Int -> Bool -> Bool -> (B.Matching, Text) -> [(Int, Int, Int)] -> Source -> Editor -> NanoUI (Response, Editor, Rect)
-editorView rect textKey activePane wantFocus (matching, marks) diagnostics others ed0 = do
+editorView :: Rect -> Int -> Bool -> Bool -> (B.Matching, Text) -> [(Int, Int, Int)] -> Contextual -> Source -> Editor -> NanoUI (Response, Editor, Rect)
+editorView rect textKey activePane wantFocus (matching, marks) diagnostics contextual others ed0 = do
   widGutter <- nextId
   wid <- nextId
   widBar <- nextId
@@ -41,7 +41,7 @@ editorView rect textKey activePane wantFocus (matching, marks) diagnostics other
 
   when wantFocus (holdFocus wid)
 
-  fr <- editorFrame wantFocus others rect cellW fm ed0
+  fr <- editorFrame wantFocus contextual others rect cellW fm ed0
   let ed1 = efEditor fr
       g = efGeometry fr
   boldRuns <- boldMatchesGrid (edFontSize ed1) cellW
@@ -508,19 +508,21 @@ drawEditor which sc own@(Rect ox oy ow oh) = runST $ do
         py = if under + panelH > oy + oh && lineY sLine - panelH >= oy then lineY sLine - panelH else under
         menuRect = Rect px py panelW panelH
         rowY k = py + 1 + fromIntegral (k :: Int) * lineH
-        prefixLen = T.length (cmTyped m)
         menuRow k i =
           let c = shown V.! i
               picked = i == cmPicked m
               wordTxt = T.take wordCells (candWord c)
-              (pre, rest) = T.splitAt (min prefixLen (T.length wordTxt)) wordTxt
+              (beforeHit, hit, afterHit) = matchSpan (cmMode m) (cmTyped m) wordTxt
               wordX = px + 1 + cellW
+              hitX = wordX + fromIntegral (cellOfCol beforeHit (T.length beforeHit)) * cellW
+              afterX = hitX + fromIntegral (cellOfCol hit (T.length hit)) * cellW
               noteTxt = T.take noteCells (candNote c)
               noteX = px + panelW - 1 - fromIntegral (T.length noteTxt + 1) * cellW
            in [FillRect (Rect (px + 1) (rowY k) (panelW - 2) lineH) colMenuPicked | picked]
                 ++ [FillRect (Rect (px + 1) (rowY k) 2 lineH) colCaret | picked]
-                ++ [DrawTextStyled wordX (rowY k) boldFont pre colMenuMatch | not (T.null pre)]
-                ++ [DrawTextStyled (wordX + fromIntegral (T.length pre) * cellW) (rowY k) normalFont rest (tokenColor TokPlain) | not (T.null rest)]
+                ++ [DrawTextStyled wordX (rowY k) normalFont beforeHit (tokenColor TokPlain) | not (T.null beforeHit)]
+                ++ [DrawTextStyled hitX (rowY k) boldFont hit colMenuMatch | not (T.null hit)]
+                ++ [DrawTextStyled afterX (rowY k) normalFont afterHit (tokenColor TokPlain) | not (T.null afterHit)]
                 ++ [DrawTextStyled noteX (rowY k) normalFont noteTxt colGutterText | not (T.null noteTxt)]
         menuThumb
           | total <= showing = []

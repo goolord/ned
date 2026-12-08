@@ -6,6 +6,7 @@ module Ned.Editor.Keys
   , applyKeys
   , applyKeysWith
   , completionKeys
+  , completionKeysWith
   , clipboardCopy
   , clipboardCut
   , clipboardPaste
@@ -92,14 +93,18 @@ data MenuKey = MenuOpen | MenuStep !Int | MenuAccept | MenuCancel
 
 -- | Handle completion menu navigation/open keys; returns 'Nothing' to fall through to normal editing.
 completionKeys :: Bool -> Input -> (Buffer -> Source) -> Lang -> Maybe Completion -> Buffer -> Maybe (Maybe Completion, Buffer)
-completionKeys vim inp sourceFor lang menu0 buf0 = do
+completionKeys = completionKeysWith noContextual
+
+-- | Like 'completionKeys', with an optional context-aware completer.
+completionKeysWith :: Contextual -> Bool -> Input -> (Buffer -> Source) -> Lang -> Maybe Completion -> Buffer -> Maybe (Maybe Completion, Buffer)
+completionKeysWith contextual vim inp sourceFor lang menu0 buf0 = do
   (action, n) <- pressed
   case (menu1, action) of
     (Just m, MenuStep by) -> Just (first Just (stepCompletion (by * n) m buf1))
     (Just m, MenuAccept) | cmPicked m >= 0 -> Just (Nothing, buf1)
     (Just m, MenuCancel) -> Just (Nothing, cancelCompletion m buf1)
     (Nothing, MenuOpen) -> do
-      (m, b) <- openCompletion (sourceFor buf1) lang buf1
+      (m, b) <- openCompletionWith contextual (sourceFor buf1) lang buf1
       pure (maybe (Nothing, b) (\m' -> first Just (stepCompletion (n - 1) m' b)) m)
     _ -> Nothing
   where

@@ -3,11 +3,12 @@ module Ned.Highlight.Languages
   ( plainText
   , languageFor
   , languageNamed
+  , knownLanguageNames
   ) where
 
 import Control.Applicative ((<|>))
 import Data.Char (toLower)
-import Data.List (find)
+import Data.List (find, sortOn)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
@@ -67,6 +68,12 @@ languageNamed :: Text -> Maybe Lang
 languageNamed name = Map.lookup ('.' : key) languages <|> find ((== key) . map toLower . T.unpack . langName) languages
   where
     key = map toLower (T.unpack name)
+
+-- | Sorted display names of all built-in syntax languages.
+knownLanguageNames :: [Text]
+knownLanguageNames =
+  sortOn T.toCaseFold . Set.toList . Set.fromList $
+    map langName (Map.elems languages)
 
 languages :: Map String Lang
 languages =

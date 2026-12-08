@@ -24,7 +24,7 @@ import qualified NanoUI.Shortcut as K
 import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Widgets.Custom (DrawOp (..))
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
-import Ned.App.Commands (PaletteCommand (..), chordCloseTab, chordCommandPalette, chordCopy, chordFindFile, chordNew, chordNextTab, chordPaste, chordPrevTab, chordQuit, chordRedo, chordSave, chordZoomIn, commandPaletteCommands, completionChords, onMac, vimChords)
+import Ned.App.Commands (PaletteCommand (..), chordCloseTab, chordCommandPalette, chordCopy, chordFindFile, chordNew, chordNextTab, chordPaste, chordPrevTab, chordQuit, chordRedo, chordSave, chordSettings, chordZoomIn, commandPaletteCommands, completionChords, onMac, vimChords)
 import Ned.App.Layout (loadLayout, saveLayout)
 import Ned.App.State (App (appEditor, appLayout, appPath, appStatus, appTree, appTreeShown, appWorkspaceHistory), WindowLayout (..), newApp, openDirectoryPath, openSettingsFilePath, removeWorkspaceFromHistory)
 import Ned.App.Workspace
@@ -33,6 +33,7 @@ import qualified Ned.FileTree as FT
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
 import Ned.Complete
+import Ned.Complete.Config (configContextual, configHover, isConfigFile, prepareFontList)
 import Ned.Complete.Tags (findTagsFile, parseTags, tagCount, tagSource)
 import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), defaultConfig, defaultConfigText, readConfig, settingsFor, watchConfig)
 import Ned.Editor.Keys (Keymap (..), applyKeysWith, completionKeys)
@@ -584,6 +585,8 @@ runTests = do
   check "command palette includes Open Directory..." True (any ((== "Open Directory...") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
   check "command palette includes Open Workspace..." True (any ((== "Open Workspace...") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
   check "command palette includes Open Settings File" True (any ((== "Open Settings File") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
+  check "settings shortcut matches cmdOrCtrl+," (K.cmdOrCtrl <> K.key ',') chordSettings
+  check "knownLanguageNames includes core languages" True (all (`elem` knownLanguageNames) ["Haskell", "Rust", "Dhall", "TypeScript"])
 
   -- Platform shortcuts (macOS Cmd/Option vs Ctrl elsewhere) ------------------
   let ctrlMod = noModifiers {modCtrl = True}
@@ -869,6 +872,46 @@ runTests = do
   check "unique completion skips menu" (Just (True, "unique\nunique")) ((\(m, b) -> (isNothing m, text b)) <$> menuOn "unique\nun")
   check "no completion after space" True (isNothing (menuOn "foobar "))
   check "no completion without matches" True (isNothing (menuOn "foobar\nzz"))
+
+  -- Config.dhall built-in completion and hover -------------------------------
+  let sampleFonts = prepareFontList ["consola", "consolab", "consolai", "segoeui", "segoeuib", "JetBrains Mono", "Cascadia Mono", "inter", "cour"]
+      dhallL = languageFor "config.dhall"
+      cfgOpen t at = openCompletionWith (configContextual sampleFonts) (bufferSource dhallL (B.setCursor False at (B.fromText t)) <> keywordSource dhallL) dhallL (B.setCursor False at (B.fromText t))
+      cfgOpenEnd t = cfgOpen t (T.length t)
+  check "prepareFontList maps aliases, hides bold/italic stems, and sorts" ["Cascadia Mono", "Consolas", "Courier New", "Inter", "JetBrains Mono", "Segoe UI"] sampleFonts
+  check "isConfigFile matches configured path" True (isConfigFile (Just (tmp </> "my.dhall")) (Just (tmp </> "my.dhall")))
+  check "isConfigFile matches ned/config.dhall" True (isConfigFile Nothing (Just (tmp </> "ned" </> "config.dhall")))
+  check "isConfigFile rejects unrelated config.dhall" False (isConfigFile Nothing (Just (tmp </> "other" </> "config.dhall")))
+
+  check "stringBefore finds empty quote" (Just (17, "")) (stringBefore (B.setCursor False 17 (B.fromText "{ uiFont = Some \"\" }")))
+  check "stringBefore handles spaces inside string" (Just (17, "JetBrains M")) (stringBefore (atEnd "{ uiFont = Some \"JetBrains M"))
+  check "stringBefore ignores closed string" Nothing (stringBefore (atEnd "{ uiFont = Some \"Inter\""))
+  check "stringBefore ignores line comments" Nothing (stringBefore (atEnd "-- uiFont = Some \"Con"))
+
+  check "config font completion lists all fonts on empty quotes" (Just ["Cascadia Mono", "Consolas", "Courier New", "Inter", "JetBrains Mono", "Segoe UI"]) (wordsOf . V.toList . cmShown <$> (fst =<< cfgOpen "{ uiFont = Some \"\" }" 17))
+  check "config font completion preserves closing quote" (Just "{ uiFont = Some \"Cascadia Mono\" }") (text . snd <$> cfgOpen "{ uiFont = Some \"\" }" 17)
+  check "config font completion matches substring mono" (Just ["Cascadia Mono", "JetBrains Mono"]) (wordsOf . V.toList . cmShown <$> (fst =<< cfgOpenEnd "{ bufferFont = Some \"mono"))
+  check "config font completion suppresses no-op exact unique match" True (isNothing (cfgOpenEnd "{ bufferFont = Some \"Consolas"))
+  check "config font completion works across multiline assignment" (Just True) (T.isSuffixOf "Some \"Consolas" . text . snd <$> cfgOpenEnd "{\n  uiFont =\n    -- comment\n    Some \"Cons")
+  check "config font completion picks nearest field on single line" (Just True) (T.isSuffixOf "bufferFont = Some \"Consolas" . text . snd <$> cfgOpenEnd "{ uiFont = Some \"Inter\", bufferFont = Some \"Cons")
+  check "config language completion lists languages" True (maybe False (elem "Haskell" . wordsOf . V.toList . cmShown) (fst =<< cfgOpen "{ language = \"\" }" 14))
+  check "config language completion ranks prefix matches first" (Just ["Haskell", "HTML"]) (take 2 . wordsOf . V.toList . cmShown <$> (fst =<< cfgOpenEnd "{ language = \"h"))
+  check "config command string does not force font/language list" True (isNothing (cfgOpen "{ command = \"\" }" 13))
+  check "config field completion prioritizes fields with type notes" (Just [Candidate "uiFont" "Optional Text · font", Candidate "uiFontSize" "Double · 16.0"]) (take 2 . V.toList . cmShown <$> (fst =<< cfgOpenEnd "{ ui"))
+  check "config field completion keeps fallback candidates" True (maybe False (elem "uiCustom" . wordsOf . V.toList . cmShown) (fst =<< cfgOpenEnd "{ uiCustom = 1, ui"))
+  check "matchSpan prefix" ("", "ui", "Font") (matchSpan MatchPrefix "ui" "uiFont")
+  check "matchSpan substring case-insensitive" ("JetBrains ", "Mono", "") (matchSpan MatchSubstring "mono" "JetBrains Mono")
+  check "matchSpan substring smart-case uppercase" ("mono", "Mono", "") (matchSpan MatchSubstring "Mono" "monoMono")
+  check "matchSpan substring miss" ("", "", "Consolas") (matchSpan MatchSubstring "zz" "Consolas")
+  case cfgOpen "{ uiFont = Some \"\" }" 17 of
+    Just (Just m0, b0) -> do
+      let bRestored = cancelCompletion m0 b0
+          bTyped = B.insertText "JetBrains " bRestored
+      check "config string settleCompletion keeps spaces and narrows" (Just ["JetBrains Mono"]) (wordsOf . V.toList . cmShown <$> settleCompletion dhallL m0 bRestored bTyped)
+    _ -> check "config font menu opened for settle test" True False
+  check "configHover documents uiFont with font count" True (maybe False (\md -> "uiFont : Optional Text" `T.isInfixOf` md && "6" `T.isInfixOf` md) (configHover sampleFonts (B.setCursor False 4 (B.fromText "{ uiFont = None Text }"))))
+  check "configHover documents scale" True (maybe False ("scale : Double" `T.isInfixOf`) (configHover sampleFonts (B.setCursor False 4 (B.fromText "{ scale = 1.0 }"))))
+  check "configHover ignores unknown and hyphenated identifiers" (Nothing, Nothing) (configHover sampleFonts (B.setCursor False 4 (B.fromText "{ unknownField = 1 }")), configHover sampleFonts (B.setCursor False 7 (B.fromText "{ my-uiFont = 1 }")))
 
   let tags =
         parseTags

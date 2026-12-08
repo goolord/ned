@@ -11,6 +11,7 @@ module Ned.Highlight
   , plainText
   , languageFor
   , languageNamed
+  , knownLanguageNames
   ) where
 
 import Ned.Highlight.Lang

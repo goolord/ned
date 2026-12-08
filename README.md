@@ -70,6 +70,7 @@ On macOS, use `Cmd` instead of `Ctrl` for the shortcuts below (with `Cmd+Shift+Z
 | `Ctrl+F` | Find; `Enter` / `Shift+Enter` for next / previous (with Vim keys, `Enter` returns to the text) |
 | `Ctrl+G` | Go to line |
 | `Ctrl+Shift+P` | Open command palette |
+| `Ctrl+,` | Open settings file (`config.dhall`) |
 | `Ctrl+Shift+M` | Toggle Markdown preview |
 | `Ctrl+]` | Go to definition |
 | `Tab` / `Shift+Tab` | Complete the word before the caret, or indent / unindent |
@@ -110,7 +111,7 @@ Pressing Tab after a word inserts the first match and opens a menu of the rest. 
 
 ## Configuration
 
-ned reads `config.dhall` from `~/.config/ned` (`%APPDATA%\ned` on Windows). The file is [Dhall](https://dhall-lang.org) and only needs the fields it changes:
+ned reads `config.dhall` from `~/.config/ned` (`%APPDATA%\ned` on Windows). Press `Ctrl+,` (`Cmd+,` on macOS) or choose **File → Settings...** to open it in a tab. While editing `config.dhall`, built-in autocompletion suggests config field names, installed system fonts inside `uiFont` / `bufferFont` quotes (including empty `""` and substring matching like `"mono"`), and recognized languages inside `language = ""`; press `K` in Vim mode on any field for inline documentation. The file is [Dhall](https://dhall-lang.org) and only needs the fields it changes:
 
 ```dhall
 { uiFontSize = 17.0

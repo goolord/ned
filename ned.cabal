@@ -44,6 +44,7 @@ library
         Ned.Highlight.Lex
         Ned.Highlight.Languages
         Ned.Complete
+        Ned.Complete.Config
         Ned.Complete.Tags
 
         -- Shared UI theme and widget helpers

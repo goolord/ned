@@ -31,6 +31,8 @@ import Ned.App.State
 import qualified Ned.App.State as S
 import Ned.App.Workspace (WorkspaceAction (..))
 import qualified Ned.Buffer as B
+import Ned.Complete (noContextual)
+import Ned.Complete.Config (configContextual, isConfigFile)
 import Ned.Complete.Tags (Tags, noTags, watchTags)
 import Ned.Config (Config (..), watchConfig)
 import Ned.Editor (Editor (..))
@@ -200,7 +202,11 @@ editorPane ref app1 unblocked tags respRef pid pRect =
           markdownPreview ref previewSource ed0
           pure (Nothing, ed0, Rect 0 0 0 0)
         Nothing -> do
-          (resp, updated, caretRect') <- editorView edRect (docKey doc) focused wantFocus marks diags (otherWords tags appNow) ed0
+          contextual <-
+            if focused && isConfigFile (appConfigPath appNow) (docPath doc)
+              then configContextual <$> ensureFontFamilies ref
+              else pure noContextual
+          (resp, updated, caretRect') <- editorView edRect (docKey doc) focused wantFocus marks diags contextual (otherWords tags appNow) ed0
           pure (Just resp, updated, caretRect')
       for_ mResp $ \resp -> liftIO (modifyIORef' respRef (++ [(pid, resp)]))
       when (not isPreview && any (not . null . vimRequests) (edVim ed)) requestFrame

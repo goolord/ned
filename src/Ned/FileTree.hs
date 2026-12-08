@@ -141,7 +141,8 @@ treeFrame vim wantFocus rect lineH ft0 = do
             _ -> (ft, op, ask)
 
     vimTyped inp
-      | modCtrl mods && not (modAlt mods) = [c' | KeyChar c <- toList (inputKeys inp), Just c' <- [control c]]
+      | modCtrl mods && not (modAlt mods) && not (modSuper mods) = [c' | KeyChar c <- toList (inputKeys inp), Just c' <- [control c]]
+      | modSuper mods = []
       | otherwise = T.unpack (inputChars inp)
       where
         mods = inputModifiers inp

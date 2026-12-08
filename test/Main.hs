@@ -18,11 +18,13 @@ import qualified Data.Text.IO as TIO
 import qualified Data.Text.NanoRope.Measured as Rope
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import NanoUI (Rect (..), Theme (..), V2 (..))
+import NanoUI (Input (..), Key (..), Modifiers (..), Rect (..), Theme (..), V2 (..), noModifiers)
+import NanoUI.Input (emptyInput, inputKeysFromList)
+import qualified NanoUI.Shortcut as K
 import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Widgets.Custom (DrawOp (..))
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
-import Ned.App.Commands (PaletteCommand (..), commandPaletteCommands)
+import Ned.App.Commands (PaletteCommand (..), chordCloseTab, chordCommandPalette, chordCopy, chordFindFile, chordNew, chordNextTab, chordPaste, chordPrevTab, chordQuit, chordRedo, chordSave, chordZoomIn, commandPaletteCommands, completionChords, onMac, vimChords)
 import Ned.App.Layout (loadLayout, saveLayout)
 import Ned.App.State (App (appEditor, appLayout, appPath, appStatus, appTree, appTreeShown, appWorkspaceHistory), WindowLayout (..), newApp, openDirectoryPath, openSettingsFilePath, removeWorkspaceFromHistory)
 import Ned.App.Workspace
@@ -33,8 +35,9 @@ import qualified Ned.Buffer as B
 import Ned.Complete
 import Ned.Complete.Tags (findTagsFile, parseTags, tagCount, tagSource)
 import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), defaultConfig, defaultConfigText, readConfig, settingsFor, watchConfig)
+import Ned.Editor.Keys (Keymap (..), applyKeysWith, completionKeys)
 import Ned.Editor.Tabular (Align (..), FormatSpec (..), compilePattern, defaultFormat, parseTabular, splitDelim, tabularizeLines)
-import Ned.Editor.Vim (Clip (..), Mode (..), Request (..), Vim (..), feedKeys, newVim, vimSettle)
+import Ned.Editor.Vim (Clip (..), Mode (..), Request (..), Vim (..), feedKeys, newVim, vimKeysWith, vimSettle)
 import Ned.File (Eol (..), FileFormat (..), Loaded (..), loadFile, saveFile)
 import Ned.Highlight
 import qualified Ned.Lsp as Lsp
@@ -115,6 +118,12 @@ runTests = do
   check "shift+tab with caret unindents" "indented" (text (B.unindentKey caretIn))
   check "shift+tab shifts caret" (2, 2) (B.bufCursor (B.unindentKey caretIn), B.bufAnchor (B.unindentKey caretIn))
   check "delete word back" "foo " (text (B.deleteWordBack typed))
+  let midLine = B.setCursor False 13 (B.fromText "first\n  hello world\nlast")
+  check "deleteLineStart removes to col 0" "first\n world\nlast" (text (B.deleteLineStart midLine))
+  check "deleteLineEnd removes to line end" "first\n  hello\nlast" (text (B.deleteLineEnd midLine))
+  check "deleteLineStart at col 0 is no-op" False (B.isDirty (B.deleteLineStart (B.setCursor False 6 (B.fromText "first\nsecond"))))
+  check "deleteLineEnd at EOL is no-op" False (B.isDirty (B.deleteLineEnd (B.setCursor False 5 (B.fromText "first\nsecond"))))
+  check "deleteLineStart deletes active selection" "first\n  he world\nlast" (text (B.deleteLineStart (B.setCursor True 13 (B.setCursor False 10 (B.fromText "first\n  hello world\nlast")))))
 
   -- Search -------------------------------------------------------------------
   let nocase = B.Matching False False
@@ -575,6 +584,99 @@ runTests = do
   check "command palette includes Open Directory..." True (any ((== "Open Directory...") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
   check "command palette includes Open Workspace..." True (any ((== "Open Workspace...") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
   check "command palette includes Open Settings File" True (any ((== "Open Settings File") . paletteCommandName) (commandPaletteCommands dirRef dirBase))
+
+  -- Platform shortcuts (macOS Cmd/Option vs Ctrl elsewhere) ------------------
+  let ctrlMod = noModifiers {modCtrl = True}
+      cmdMod = noModifiers {modSuper = True}
+      optMod = noModifiers {modAlt = True}
+      shiftMod = noModifiers {modShift = True}
+      keyInp mods k = emptyInput {inputKeys = inputKeysFromList [k], inputKeysNew = inputKeysFromList [k], inputModifiers = mods}
+      charInp mods c = keyInp mods (KeyChar c)
+  check "primary app chords match K.cmdOrCtrl" [K.cmdOrCtrl <> K.key c | c <- "vcsqw"] [chordPaste, chordCopy, chordSave, chordQuit, chordCloseTab]
+  check "tab cycling keeps Ctrl+Tab" (K.ctrl <> K.key KeyTab, K.ctrl <> K.shift <> K.key KeyTab) (chordNextTab, chordPrevTab)
+  check "redo matches host convention" (if onMac then K.cmdOrCtrl <> K.shift <> K.key 'z' else K.cmdOrCtrl <> K.key 'y') chordRedo
+  check "vimChords only suppresses Ctrl+N/P/W" (not onMac) (any (`elem` vimChords) [chordNew, chordFindFile, chordCloseTab])
+  check "completionChords only suppresses Ctrl+N/P" (not onMac) (any (`elem` completionChords) [chordNew, chordFindFile])
+  check "vimChords never suppresses Cmd+N/P/W" False (any (`elem` vimChords) [K.super <> K.key c | c <- "npw"])
+  check "completionChords never suppresses Cmd+N/P" False (any (`elem` completionChords) [K.super <> K.key c | c <- "np"])
+
+  let paletteApp =
+        dirBase
+          { appEditor =
+              (appEditor dirBase)
+                { edBuffer = B.undo (B.insertText "b" (B.insertText "a " B.empty))
+                }
+          }
+      paletteShortcut name =
+        [paletteCommandShortcut c | c <- commandPaletteCommands dirRef paletteApp, paletteCommandName c == name]
+  check "palette Paste label tracks chordPaste" [K.shortcutLabel chordPaste] (paletteShortcut "Paste")
+  check "palette Redo label tracks chordRedo" [K.shortcutLabel chordRedo] (paletteShortcut "Redo")
+  check "palette Save label tracks chordSave" [K.shortcutLabel chordSave] (paletteShortcut "Save")
+  check "palette Zoom In label tracks chordZoomIn" [K.shortcutLabel chordZoomIn <> " / " <> K.shortcutLabel (K.cmdOrCtrl <> K.key '+')] (paletteShortcut "Zoom In")
+  check "palette Command Palette shortcut matches chord" (K.cmdOrCtrl <> K.shift <> K.key 'p') chordCommandPalette
+
+  keyClip <- newIORef (Just "CLIP" :: Maybe Text)
+  let runKeys km inp b = applyKeysWith km (readIORef keyClip) (\t -> True <$ modifyIORef' keyClip (const (Just t))) inp 20 b
+      editBuf = B.setCursor False 12 (B.fromText "alpha\n  foo bar\nomega")
+  runKeys Mac (charInp cmdMod 'v') editBuf >>= check "macOS Cmd+V pastes" "alpha\n  foo CLIPbar\nomega" . text
+  runKeys Mac (charInp ctrlMod 'v') editBuf >>= check "macOS Ctrl+V does not paste" "alpha\n  foo bar\nomega" . text
+  runKeys Standard (charInp ctrlMod 'v') editBuf >>= check "non-macOS Ctrl+V pastes" "alpha\n  foo CLIPbar\nomega" . text
+  runKeys Standard (charInp cmdMod 'v') editBuf >>= check "non-macOS Super+V does not paste" "alpha\n  foo bar\nomega" . text
+  runKeys Mac (charInp cmdMod 'a') editBuf >>= check "macOS Cmd+A selects all" "alpha\n  foo bar\nomega" . B.selectedText
+  runKeys Mac (charInp ctrlMod 'a') editBuf >>= check "macOS Ctrl+A does not select all" "" . B.selectedText
+  _ <- runKeys Mac (charInp cmdMod 'c') (B.setCursor True 11 (B.setCursor False 8 editBuf))
+  readIORef keyClip >>= check "macOS Cmd+C copies selection" (Just "foo")
+  runKeys Mac (charInp cmdMod 'x') (B.setCursor True 11 (B.setCursor False 8 editBuf)) >>= check "macOS Cmd+X cuts selection" "alpha\n   bar\nomega" . text
+  runKeys Mac (charInp cmdMod 'z') (B.insertText "!" editBuf) >>= check "macOS Cmd+Z undoes" "alpha\n  foo bar\nomega" . text
+  runKeys Mac (charInp (cmdMod <> shiftMod) 'z') (B.undo (B.insertText "!" editBuf)) >>= check "macOS Cmd+Shift+Z redoes" "alpha\n  foo !bar\nomega" . text
+  runKeys Mac (charInp ctrlMod 'z') (B.insertText "!" editBuf) >>= check "macOS Ctrl+Z does not undo" "alpha\n  foo !bar\nomega" . text
+  runKeys Mac (keyInp optMod KeyLeft) (B.setCursor False 15 editBuf) >>= check "macOS Option+Left jumps one word" (1, 6) . B.cursorPosition
+  runKeys Mac (keyInp cmdMod KeyLeft) (B.setCursor False 15 editBuf) >>= check "macOS Cmd+Left moves to line indent" (1, 2) . B.cursorPosition
+  runKeys Mac (keyInp cmdMod KeyLeft) (B.setCursor False 8 editBuf) >>= check "macOS Cmd+Left toggles to col 0" (1, 0) . B.cursorPosition
+  runKeys Standard (keyInp ctrlMod KeyLeft) (B.setCursor False 15 editBuf) >>= check "non-macOS Ctrl+Left jumps one word" (1, 6) . B.cursorPosition
+  runKeys Standard (keyInp cmdMod KeyLeft) (B.setCursor False 15 editBuf) >>= check "non-macOS Super+Left steps one char" (1, 8) . B.cursorPosition
+  runKeys Mac (keyInp cmdMod KeyRight) editBuf >>= check "macOS Cmd+Right moves to line end" (1, 9) . B.cursorPosition
+  runKeys Mac (keyInp (cmdMod <> shiftMod) KeyRight) editBuf >>= check "macOS Cmd+Shift+Right selects to line end" "bar" . B.selectedText
+  runKeys Mac (keyInp cmdMod KeyUp) editBuf >>= check "macOS Cmd+Up moves to doc start" (0, 0) . B.cursorPosition
+  runKeys Mac (keyInp cmdMod KeyDown) editBuf >>= check "macOS Cmd+Down moves to doc end" (2, 5) . B.cursorPosition
+  runKeys Mac (keyInp optMod KeyBackspace) editBuf >>= check "macOS Option+Backspace deletes word" "alpha\n  bar\nomega" . text
+  runKeys Mac (keyInp cmdMod KeyBackspace) editBuf >>= check "macOS Cmd+Backspace deletes to line start" "alpha\nbar\nomega" . text
+  runKeys Mac (keyInp cmdMod KeyDelete) editBuf >>= check "macOS Cmd+Delete deletes to line end" "alpha\n  foo \nomega" . text
+  runKeys Mac (emptyInput {inputChars = "\xE9", inputModifiers = optMod}) editBuf >>= check "macOS Option types accented char" "alpha\n  foo \xE9\&bar\nomega" . text
+  runKeys Standard (emptyInput {inputChars = "@", inputModifiers = ctrlMod <> optMod}) editBuf >>= check "non-macOS AltGr types char" "alpha\n  foo @bar\nomega" . text
+  runKeys Mac (keyInp cmdMod KeyTab) editBuf >>= check "macOS Cmd+Tab does not indent" "alpha\n  foo bar\nomega" . text
+
+  let vimClipRef = Clip (readIORef keyClip) (modifyIORef' keyClip . const . Just)
+      runVimKey km inp st = vimKeysWith km vimClipRef inp 20 (fst st) (snd st)
+      vimStart = (newVim, B.fromText "hello world")
+  modifyIORef' keyClip (const (Just "XY"))
+  runVimKey Mac (charInp cmdMod 'v') (newVim {vimMode = Insert}, B.fromText "abc") >>= check "macOS Vim Insert Cmd+V pastes" ("XYabc", Insert) . (\(v, b) -> (text b, vimMode v))
+  runVimKey Mac (charInp ctrlMod 'v') (newVim {vimMode = Insert}, B.fromText "abc") >>= check "macOS Vim Insert Ctrl+V does not paste" ("abc", Insert) . (\(v, b) -> (text b, vimMode v))
+  runVimKey Mac (charInp ctrlMod 'w') (newVim {vimMode = Insert}, B.setCursor False 4 (B.fromText "foo bar")) >>= check "macOS Vim Insert Ctrl+W deletes word" "bar" . text . snd
+  runVimKey Standard (charInp (ctrlMod <> shiftMod) 'w') (newVim {vimMode = Insert}, B.setCursor False 5 (B.fromText "foo bar")) >>= check "Vim Insert Ctrl+Shift+W does not delete word" "foo bar" . text . snd
+  runVimKey Mac (charInp cmdMod 'v') vimStart >>= check "macOS Vim Normal Cmd+V pastes" ("XYhello world", Normal) . (\(v, b) -> (text b, vimMode v))
+  runVimKey Mac (charInp ctrlMod 'v') vimStart >>= check "macOS Vim Normal Ctrl+V does not paste" ("hello world", Normal) . (\(v, b) -> (text b, vimMode v))
+  runVimKey Mac (charInp cmdMod 'a') vimStart >>= check "macOS Vim Normal Cmd+A enters Visual" (Visual, "hello world") . (\(v, b) -> (vimMode v, B.selectedText b))
+  let vimVis = (newVim {vimMode = Visual, vimAnchor = 0, vimCursor = 4}, B.placeCaret 0 5 (B.fromText "hello world"))
+  runVimKey Mac (charInp cmdMod 'c') vimVis >>= check "macOS Vim Visual Cmd+C keeps Visual" (Visual, "hello") . (\(v, b) -> (vimMode v, B.selectedText b))
+  readIORef keyClip >>= check "macOS Vim Visual Cmd+C copies selection" (Just "hello")
+  runVimKey Mac (charInp cmdMod 'x') vimVis >>= check "macOS Vim Visual Cmd+X cuts selection" (Normal, " world") . (\(v, b) -> (vimMode v, text b))
+  modifyIORef' keyClip (const (Just "hi"))
+  runVimKey Mac (charInp cmdMod 'v') vimVis >>= check "macOS Vim Visual Cmd+V replaces selection" (Normal, "hi world") . (\(v, b) -> (vimMode v, text b))
+  runVimKey Mac (charInp ctrlMod 'r') (newVim, B.undo (B.insertText "!" (B.fromText "hello"))) >>= check "macOS Vim Normal Ctrl+R redoes" "!hello" . text . snd
+  runVimKey Standard (charInp (ctrlMod <> shiftMod) 'p') (newVim, B.setCursor False 4 (B.fromText "aaa\nbbb")) >>= check "Vim Normal Ctrl+Shift+P does not move up" (1, 0) . B.cursorPosition . snd
+  runVimKey Standard (charInp ctrlMod 'v') vimStart >>= check "non-macOS Vim Normal Ctrl+V pastes" "hihello world" . text . snd
+  runVimKey Standard (charInp cmdMod 'v') vimStart >>= check "non-macOS Vim Normal Super+V does not paste" "hello world" . text . snd
+
+  let compLang = languageFor "Main.hs"
+      compBuf = B.setCursor False 18 (B.fromText "foobar football\nfo")
+      compOpen = openCompletion (bufferSource compLang compBuf) compLang compBuf
+  case compOpen of
+    Just (Just m0, b0) -> do
+      check "completionKeys ignores Cmd+Down" True (isNothing (completionKeys True (keyInp cmdMod KeyDown) (bufferSource compLang) compLang (Just m0) b0))
+      check "completionKeys ignores Cmd+Enter" True (isNothing (completionKeys True (keyInp cmdMod KeyEnter) (bufferSource compLang) compLang (Just m0) b0))
+      check "completionKeys Ctrl+N steps" (Just 1) (cmPicked <$> (fst =<< completionKeys True (charInp ctrlMod 'n') (bufferSource compLang) compLang (Just m0) b0))
+    _ -> check "completion setup opened menu" True False
   let beforeVer = FT.ftVersion (appTree dirBase)
   openedDir <- openDirectoryPath (addTrailingPathSeparator openSub) dirBase {appTree = (appTree dirBase) {FT.ftSelected = Just "old"}}
   check "openDirectoryPath sets normalized root" openSub (FT.ftRoot (appTree openedDir))

@@ -1,6 +1,10 @@
 -- | Non-Vim editor keybindings, completion menu keys, and clipboard operations.
 module Ned.Editor.Keys
-  ( applyKeys
+  ( Keymap (..)
+  , hostKeymap
+  , isPrimary
+  , applyKeys
+  , applyKeysWith
   , completionKeys
   , clipboardCopy
   , clipboardCut
@@ -11,6 +15,7 @@ import Control.Monad (foldM)
 import Data.Bifunctor (first)
 import Data.Foldable (toList)
 import Data.Maybe (isJust)
+import Data.Text (Text)
 import qualified Data.Text as T
 import NanoUI
 import NanoUI.Input (foldInputKeys)
@@ -19,46 +24,69 @@ import qualified Ned.Buffer as B
 import Ned.Complete
 import Ned.Highlight (Lang)
 
--- | Apply editing keys and typed characters to the buffer (AltGr arrives as Ctrl+Alt).
+-- | Platform keybinding convention ('Mac' uses Command/Option; 'Standard' uses Ctrl).
+data Keymap = Standard | Mac
+  deriving (Eq, Show)
+
+hostKeymap :: Keymap
+hostKeymap = if modSuper primaryModifiers then Mac else Standard
+
+-- | Whether the keymap's primary editing modifier (Command on macOS, Ctrl elsewhere) is held without Alt or the other command modifier.
+isPrimary :: Keymap -> Modifiers -> Bool
+isPrimary km m = not (modAlt m) && case km of
+  Mac -> modSuper m && not (modCtrl m)
+  Standard -> modCtrl m && not (modSuper m)
+
+-- | Apply editing keys and typed characters to the buffer (AltGr arrives as Ctrl+Alt;
+-- on macOS, Command is the editing modifier and Option jumps/deletes by word).
 applyKeys :: Input -> Int -> Buffer -> NanoUI Buffer
-applyKeys inp page buf0
-  | ctrl && not alt = foldM (flip chord) buf1 [c | KeyChar c <- toList (inputKeys inp)]
+applyKeys = applyKeysWith hostKeymap getClipboard setClipboard
+
+-- | Keymap-parameterized 'applyKeys' with injectable clipboard callbacks for headless tests.
+applyKeysWith :: Monad m => Keymap -> m (Maybe Text) -> (Text -> m Bool) -> Input -> Int -> Buffer -> m Buffer
+applyKeysWith km clipGet clipSet inp page buf0
+  | isPrimary km mods = foldM (flip chord) buf1 [c | KeyChar c <- toList (inputKeys inp)]
+  | ctrl && not alt || super = pure buf1
   | otherwise = pure (B.insertText (T.filter (>= ' ') (inputChars inp)) buf1)
   where
-    mods = inputModifiers inp
-    shift = modShift mods
-    ctrl = modCtrl mods
-    alt = modAlt mods
+    mods@Modifiers {modShift = shift, modCtrl = ctrl, modAlt = alt, modSuper = super} = inputModifiers inp
+    macCmd = km == Mac && super
+    jump = if km == Mac then alt else ctrl
     buf1 = foldInputKeys key buf0 (inputKeys inp)
 
+    reach line word char
+      | macCmd = line
+      | jump = word
+      | otherwise = char
+
     key b = \case
-      KeyLeft -> (if ctrl then B.moveWordLeft else B.moveLeft) shift b
-      KeyRight -> (if ctrl then B.moveWordRight else B.moveRight) shift b
-      KeyUp -> (if alt then B.moveLines (negate page) else B.moveUp) shift b
-      KeyDown -> (if alt then B.moveLines page else B.moveDown) shift b
-      KeyHome -> (if ctrl then B.moveDocStart else B.moveHome) shift b
-      KeyEnd -> (if ctrl then B.moveDocEnd else B.moveEnd) shift b
-      KeyBackspace -> (if ctrl then B.deleteWordBack else B.backspace) b
-      KeyDelete -> (if ctrl then B.deleteWordForward else B.deleteForward) b
+      KeyLeft -> reach B.moveHome B.moveWordLeft B.moveLeft shift b
+      KeyRight -> reach B.moveEnd B.moveWordRight B.moveRight shift b
+      KeyUp -> (if macCmd then B.moveDocStart else if alt then B.moveLines (negate page) else B.moveUp) shift b
+      KeyDown -> (if macCmd then B.moveDocEnd else if alt then B.moveLines page else B.moveDown) shift b
+      KeyHome -> (if macCmd || jump then B.moveDocStart else B.moveHome) shift b
+      KeyEnd -> (if macCmd || jump then B.moveDocEnd else B.moveEnd) shift b
+      KeyBackspace -> reach B.deleteLineStart B.deleteWordBack B.backspace b
+      KeyDelete -> reach B.deleteLineEnd B.deleteWordForward B.deleteForward b
       KeyEnter -> B.newline b
       KeyTab
-        | ctrl || alt -> b
+        | ctrl || alt || super -> b
         | shift -> B.unindentKey b
         | otherwise -> B.indentKey b
-      KeyPageUp | not ctrl -> B.moveLines (negate page) shift b
-      KeyPageDown | not ctrl -> B.moveLines page shift b
+      KeyPageUp | not ctrl && not super -> B.moveLines (negate page) shift b
+      KeyPageDown | not ctrl && not super -> B.moveLines page shift b
       KeyEscape -> B.setCursor False (B.bufCursor b) b
       _ -> b
 
-    chord c b = case c of
-      'a' -> pure (B.selectAll b)
-      'z' | shift -> pure (B.redo b)
-      'z' -> pure (B.undo b)
-      'y' -> pure (B.redo b)
-      'c' -> clipboardCopy b
-      'x' -> clipboardCut b
-      'v' -> clipboardPaste b
-      _ -> pure b
+    chord = \case
+      'a' -> pure . B.selectAll
+      'z' | shift -> pure . B.redo
+      'z' -> pure . B.undo
+      'y' -> pure . B.redo
+      'c' -> copyWith clipSet
+      'x' -> cutWith clipSet
+      'v' -> pasteWith clipGet
+      _ -> pure
 
 data MenuKey = MenuOpen | MenuStep !Int | MenuAccept | MenuCancel
 
@@ -76,9 +104,9 @@ completionKeys vim inp sourceFor lang menu0 buf0 = do
     _ -> Nothing
   where
     mods = inputModifiers inp
-    noMods = not (modShift mods || modCtrl mods || modAlt mods)
-    shiftOnly = modShift mods && not (modCtrl mods) && not (modAlt mods)
-    ctrlOnly = modCtrl mods && not (modShift mods) && not (modAlt mods)
+    noMods = mods == noModifiers
+    shiftOnly = mods == noModifiers {modShift = True}
+    ctrlOnly = mods == noModifiers {modCtrl = True}
     typed = T.filter (>= ' ') (inputChars inp)
     buf1 = B.insertText typed buf0
     menu1 = if T.null typed then menu0 else menu0 >>= \m -> settleCompletion lang m buf0 buf1
@@ -100,16 +128,23 @@ completionKeys vim inp sourceFor lang menu0 buf0 = do
 
 -- | Copy, cut, and paste using the system clipboard (copies/cuts the current line when nothing is selected).
 clipboardCopy, clipboardCut, clipboardPaste :: Buffer -> NanoUI Buffer
-clipboardCopy b = b <$ copyFrom (orLine b)
-clipboardCut b = do
-  copied <- copyFrom (orLine b)
-  pure (if copied then B.deleteSelection (orLine b) else b)
-clipboardPaste b = maybe b (`B.insertText` b) <$> getClipboard
+clipboardCopy = copyWith setClipboard
+clipboardCut = cutWith setClipboard
+clipboardPaste = pasteWith getClipboard
 
-copyFrom :: Buffer -> NanoUI Bool
-copyFrom b =
+copyWith, cutWith :: Monad m => (Text -> m Bool) -> Buffer -> m Buffer
+copyWith clipSet b = b <$ copyFromWith clipSet (orLine b)
+cutWith clipSet b = do
+  copied <- copyFromWith clipSet (orLine b)
+  pure (if copied then B.deleteSelection (orLine b) else b)
+
+pasteWith :: Monad m => m (Maybe Text) -> Buffer -> m Buffer
+pasteWith clipGet b = maybe b (`B.insertText` b) <$> clipGet
+
+copyFromWith :: Monad m => (Text -> m Bool) -> Buffer -> m Bool
+copyFromWith clipSet b =
   let t = B.selectedText b
-   in if T.null t then pure False else setClipboard t
+   in if T.null t then pure False else clipSet t
 
 orLine :: Buffer -> Buffer
 orLine b = if B.hasSelection b then b else B.selectLineAt (B.bufCursor b) b

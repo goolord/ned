@@ -15,7 +15,9 @@ import qualified Data.Text.Foreign as TF
 import qualified Data.Text.Unsafe as TU
 import NanoUI hiding (Row)
 import NanoUI.Monad (nextId)
+import qualified NanoUI.Shortcut as K
 import NanoUI.Widgets.Custom (CustomWidgetSpec (..), DrawOp (..), customWidgetWithId, defaultCustomWidgetSpec)
+import Ned.App.Commands (chordOpenWorkspace)
 import Ned.Editor.Vim (Request)
 import Ned.FileTree
 import Ned.Theme (TreeColors (..), ghostButtonStyle, tintColor, treeColors)
@@ -42,7 +44,7 @@ fileTreePanel header treeRect vim wantFocus current ft0 =
           styled (ghostButtonStyle fg) $
             buttonContentWith' (tight . fixedWH 22 22 . alignCenter . alignMiddle) $
               svgIconWith (fixedWH 12 12 . fontColor fg) switchWorkspaceIcon
-        tooltip resp "Open Workspace\x2026 (Ctrl+Shift+W)"
+        tooltip resp ("Open Workspace\x2026 (" <> K.shortcutLabel chordOpenWorkspace <> ")")
         pure (respClicked resp)
     separator
     let rowsRect = Rect (rectX treeRect) (rectY treeRect + 34) (rectW treeRect) (max 1 (rectH treeRect - 34))

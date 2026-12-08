@@ -73,9 +73,12 @@ selftestIn dir mfile say = do
         idle = frame base >> frame base
         typed t = frame base {inputChars = t} >> idle
         chordWith mods c = frame base {inputKeys = inputKeysFromList [KeyChar c], inputKeysNew = inputKeysFromList [KeyChar c], inputModifiers = mods} >> idle
-        chord = chordWith ctrlM
+        chord = chordWith primaryM
+        ctrlChord = chordWith ctrlM
         key mods k = frame base {inputKeys = inputKeysFromList [k], inputKeysNew = inputKeysFromList [k], inputModifiers = mods} >> idle
         plain = noModifiers
+        primaryM = primaryModifiers
+        primaryShiftM = primaryModifiers <> shiftM
         ctrlM = noModifiers {modCtrl = True}
         shiftM = noModifiers {modShift = True}
         ctrlShiftM = noModifiers {modCtrl = True, modShift = True}
@@ -124,8 +127,8 @@ selftestIn dir mfile say = do
     chord 'b'
     appTreeShown <$> getApp >>= \s -> assert (not s) "Ctrl+B did not hide file tree"
 
-    chordWith ctrlShiftM 'p'
-    appCommandPalette <$> getApp >>= \p -> assert (isJust p) "Ctrl+Shift+P did not open command palette"
+    chordWith primaryShiftM 'p'
+    appCommandPalette <$> getApp >>= \p -> assert (isJust p) "command palette shortcut did not open command palette"
     shot "02b-command-palette.bmp"
     typed "toggle file tree"
     key plain KeyEnter
@@ -133,7 +136,7 @@ selftestIn dir mfile say = do
     assert (isNothing (appCommandPalette paletteAfterRun)) "running a command left command palette open"
     assert (appTreeShown paletteAfterRun) "command palette did not run Toggle File Tree"
     chord 'b'
-    chordWith ctrlShiftM 'p'
+    chordWith primaryShiftM 'p'
     typed "not-a-real-command"
     key plain KeyEnter
     appCommandPalette <$> getApp >>= \p -> assert (isJust p) "Enter closed an empty command-palette search"
@@ -159,7 +162,7 @@ selftestIn dir mfile say = do
         t1 <- getMonotonicTime
         say (printf "200 scrolled frames in %.1f ms (%.2f ms a frame)" ((t1 - t0) * 1000) ((t1 - t0) * 5))
         shot "02-scrolled.bmp"
-        key ctrlM KeyEnd
+        key primaryM KeyEnd
         shot "03-end.bmp"
         t2 <- getMonotonicTime
         forM_ [1 :: Int .. 200] $ \i -> frame base {inputChars = T.singleton (toEnum (97 + i `rem` 26))}
@@ -183,6 +186,9 @@ selftestIn dir mfile say = do
         expect "undo" "main :: IO ()\nmain = do\n    putStrLn \"hello\" -- greet\n    "
         chord 'y'
         expect "redo" "main :: IO ()\nmain = do\n    putStrLn \"hello\" -- greet\n    pure ()"
+        chord 'z'
+        chordWith primaryShiftM 'z'
+        expect "shift-z redo" "main :: IO ()\nmain = do\n    putStrLn \"hello\" -- greet\n    pure ()"
 
         key shiftM KeyHome
         typed "x"
@@ -406,19 +412,19 @@ selftestIn dir mfile say = do
     modApp (\a -> a {appConfig = cfgBeforeWs {cfgProjects = [Project "demo-project" wsProject (cfgFiles cfgBeforeWs)]}, appWorkspaceHistory = [wsMissing]})
     getApp >>= openDirectoryPath wsAlpha >>= openDirectoryPath wsBeta >>= openDirectoryPath treeDir >>= writeIORef ref
     idle
-    chordWith ctrlShiftM 'w'
+    chordWith primaryShiftM 'w'
     appWorkspaceModal <$> getApp >>= \case
       Just st -> assertEq "workspace modal defaults to previous workspace" 1 (wsCursor st)
-      Nothing -> fail "selftest: Ctrl+Shift+W did not open workspace modal"
+      Nothing -> fail "selftest: workspace shortcut did not open workspace modal"
     shot "10b-workspace-modal.bmp"
     key plain KeyEnter >> idle
     appWorkspaceModal <$> getApp >>= \m -> assert (isNothing m) "Enter did not close workspace modal"
     FT.ftRoot <$> treeNow >>= \r -> assert (equalFilePath r wsBeta) ("Enter in workspace modal opened " <> show r)
-    chordWith ctrlShiftM 'w'
+    chordWith primaryShiftM 'w'
     typed "tree" >> idle
     key plain KeyEnter >> idle
     FT.ftRoot <$> treeNow >>= \r -> assert (equalFilePath r treeDir) ("Filtered workspace open landed on " <> show r)
-    chordWith ctrlShiftM 'w'
+    chordWith primaryShiftM 'w'
     typed "no-matching-workspace-xyz" >> idle
     key plain KeyEnter >> idle
     appWorkspaceModal <$> getApp >>= \m -> assert (isJust m) "Enter closed an empty workspace search"
@@ -482,17 +488,17 @@ selftestIn dir mfile say = do
     chord '0' >> idle
     edFontSize . appEditor <$> getApp >>= assertEq "Ctrl+0 in picker reset zoom" sizeBeforeZoom
 
-    chord 'd' >> idle >> shot "14-picker-scrolled.bmp"
-    chord 'u' >> idle
+    ctrlChord 'd' >> idle >> shot "14-picker-scrolled.bmp"
+    ctrlChord 'u' >> idle
 
     listed <- listDirectory treeDir >>= filterM (doesFileExist . (treeDir </>))
     forM_ [1 .. 4 :: Int] (const (key plain KeyBackspace)) >> idle
     cleared <- settle 20
     assertEq "empty query hit count" 63 (P.hitCount cleared)
     landedOn "empty query" (T.pack (listed !! 0)) cleared
-    key plain KeyDown >> key plain KeyDown >> chord 'n'
+    key plain KeyDown >> key plain KeyDown >> ctrlChord 'n'
     settle 20 >>= landedOn "three steps down" (T.pack (listed !! 3))
-    chord 'p'
+    ctrlChord 'p'
     settle 20 >>= landedOn "one step back up" (T.pack (listed !! 2))
 
     thumbX <- findCursorX 400 520 130 UiCursorGrab "found no thumb beside picker rows"
@@ -531,7 +537,7 @@ selftestIn dir mfile say = do
     findExecutable "rg" >>= \case
       Nothing -> say "skip: no rg on the PATH, so the live grep is not run"
       Just _ -> do
-        key ctrlShiftM (KeyChar 'f')
+        key primaryShiftM (KeyChar 'f')
         let answered = waitPicker 200 "grep never answered" (\pk -> P.pkDone pk && P.hitCount pk > 0)
             emptied = waitPicker 200 "unanswered grep never finished" (\pk -> P.pkDone pk && P.hitCount pk == 0)
         typed "PUTSTRLN"
@@ -629,7 +635,7 @@ selftestIn dir mfile say = do
     typed "football foobar greeting" >> key plain KeyEnter >> typed "fo" >> key plain KeyTab
     expect "Tab completion" "football foobar greeting\nfootball"
     shot "18b-complete.bmp"
-    chord 'n'
+    ctrlChord 'n'
     expect "Ctrl+N step completion" "football foobar greeting\nfoobar"
     tabsNow >>= assertEq "Ctrl+N did not open tab" tabsWere
     key plain KeyEnter
@@ -638,7 +644,7 @@ selftestIn dir mfile say = do
     typed " gre" >> key plain KeyTab
     menuNow >>= assertEq "cross-tab completion candidates" (Just [Candidate "greeting" "", Candidate "greet" "demo.hs"])
     shot "18c-complete-sources.bmp"
-    chord 'e'
+    ctrlChord 'e'
     expect "Ctrl+E cancels completion" "football foobar greeting\nfoobar gre"
     menuNow >>= \m -> assert (isNothing m) "Ctrl+E left completion menu open"
 
@@ -658,17 +664,17 @@ selftestIn dir mfile say = do
     menuNow >>= \m -> assert (isNothing m) "Escape left completion menu open"
     fmap vimMode . edVim . appEditor <$> getApp >>= assertEq "Vim mode after Escape" (Just Normal)
 
-    typed "Sfoo" >> chord 'n'
+    typed "Sfoo" >> ctrlChord 'n'
     expect "Vim Ctrl+N completion" "football foobar greeting\nfootball"
-    chord 'n'
+    ctrlChord 'n'
     expect "Vim Ctrl+N step" "football foobar greeting\nfoobar"
-    chord 'p'
+    ctrlChord 'p'
     expect "Vim Ctrl+P step" "football foobar greeting\nfootball"
-    key plain KeyEnter >> typed " zebra" >> chord 'w'
+    key plain KeyEnter >> typed " zebra" >> ctrlChord 'w'
     expect "Vim Ctrl+W delete word" "football foobar greeting\nfootball "
-    key plain KeyEscape >> chord 'p'
+    key plain KeyEscape >> ctrlChord 'p'
     (\b -> B.lineOf b (B.bufCursor b)) <$> bufNow >>= assertEq "Vim Ctrl+P line up" 0
-    chord 'w'
+    ctrlChord 'w'
     (,) <$> tabsNow <*> (isJust . appPicker <$> getApp) >>= assertEq "Vim chords did not leak" (tabsWere, False)
     vimOn False
 
@@ -683,7 +689,7 @@ selftestIn dir mfile say = do
     typed "0dw"
     expect "Vim dw" "world"
 
-    chord 'h'
+    ctrlChord 'h'
     treeHas <- appTreeFocus <$> getApp
     textInputArea ctx >>= \a -> assert (isJust a) "tree with Vim focus must request text input"
     modApp (\a -> a {appTree = FT.collapseAll (appTree a)})
@@ -713,8 +719,8 @@ selftestIn dir mfile say = do
     typed " d" >> idle
     appTreeShown <$> getApp >>= \s -> assert (not s) "SPC d did not hide tree"
     chord 'b'
-    appTreeShown <$> getApp >>= \s -> assert s "Ctrl+B did not restore tree"
-    chord 'l'
+    appTreeShown <$> getApp >>= \s -> assert s "tree toggle did not restore tree"
+    ctrlChord 'l'
     textHas <- not . appTreeFocus <$> getApp
     assert (treeHas && textHas) "Ctrl+H / Ctrl+L did not switch focus"
     shot "19-vim.bmp"
@@ -755,7 +761,7 @@ selftestIn dir mfile say = do
     plainFile <- makeAbsolute (dir </> "preview.txt")
     writeFile plainFile "plain text\n"
     getApp >>= openPath InNewTab Nothing plainFile >>= writeIORef ref >> idle
-    chordWith ctrlShiftM 'm'
+    chordWith primaryShiftM 'm'
     appMarkdownPreview <$> getApp >>= \s -> assert (not s) "Markdown preview opened for non-Markdown file"
     modApp (\a -> closeDoc (appDocKey a) a)
     removeFile plainFile
@@ -764,8 +770,8 @@ selftestIn dir mfile say = do
     writeFile previewFile "# Live preview\n\nRendered before editing.\n\nSee [the reference](https://example.com) here.\n"
     modApp (\a -> a {appMarkdownPreview = False, appMarkdownCache = Map.empty})
     getApp >>= openPath InNewTab Nothing previewFile >>= writeIORef ref >> idle
-    chordWith ctrlShiftM 'm'
-    appMarkdownPreview <$> getApp >>= \s -> assert s "Ctrl+Shift+M did not open Markdown preview"
+    chordWith primaryShiftM 'm'
+    appMarkdownPreview <$> getApp >>= \s -> assert s "Markdown preview shortcut did not open Markdown preview"
     previewPanes <- filter (any (isJust . docMarkdownPreviewOf) . paneDocs) . appPanes <$> getApp
     assertEq "Markdown preview panes" 1 (length previewPanes)
     openedPreview <- getApp
@@ -779,7 +785,7 @@ selftestIn dir mfile say = do
         modApp (selectDoc sourceKey) >> idle
       other -> fail ("selftest: expected one Preview tab, got " <> show other)
 
-    chordWith ctrlShiftM 'p' >> typed "move preview into source tabs" >> key plain KeyEnter
+    chordWith primaryShiftM 'p' >> typed "move preview into source tabs" >> key plain KeyEnter
     mergedByCommand <- getApp
     let previewsAfterCommand = filter (isJust . docMarkdownPreviewOf) (appDocs mergedByCommand)
     assert (null (appPanes mergedByCommand) && length previewsAfterCommand == 1)
@@ -789,8 +795,8 @@ selftestIn dir mfile say = do
     plainTab <- makeAbsolute (dir </> "preview.txt")
     writeFile plainTab "plain text\n"
     getApp >>= openPath InNewTab Nothing plainTab >>= writeIORef ref >> idle
-    chordWith ctrlShiftM 'm'
-    appMarkdownPreview <$> getApp >>= \s -> assert (not s) "Ctrl+Shift+M did not hide preview outside Markdown"
+    chordWith primaryShiftM 'm'
+    appMarkdownPreview <$> getApp >>= \s -> assert (not s) "Markdown preview shortcut did not hide preview outside Markdown"
     modApp (\a -> closeDoc (appDocKey a) a)
     removeFile plainTab
     appMarkdownPreview <$> getApp >>= \s -> assert s "returning to Markdown source hid preview"
@@ -799,7 +805,7 @@ selftestIn dir mfile say = do
     shot "19d-markdown-menu.bmp"
     click 145 80
     appMarkdownPreview <$> getApp >>= \s -> assert (not s) "View menu did not hide Markdown preview"
-    chordWith ctrlShiftM 'm'
+    chordWith primaryShiftM 'm'
     shot "19d-markdown-preview.bmp"
     modApp (\a -> let ed = appEditor a in a {appEditor = ed {edBuffer = B.moveDocEnd False (edBuffer ed)}})
     typed " edited"
@@ -818,8 +824,8 @@ selftestIn dir mfile say = do
     merged <- getApp
     assert (null (appPanes merged) && length (filter (isJust . docMarkdownPreviewOf) (appDocs merged)) == 1)
       ("dragging preview into source strip left " <> show (length (appPanes merged)) <> " panes")
-    chordWith ctrlShiftM 'm'
-    appMarkdownPreview <$> getApp >>= \s -> assert (not s) "Ctrl+Shift+M did not hide preview"
+    chordWith primaryShiftM 'm'
+    appMarkdownPreview <$> getApp >>= \s -> assert (not s) "Markdown preview shortcut did not hide preview"
     Map.null . appMarkdownCache <$> getApp >>= \e -> assert e "hiding preview did not clear cache"
     modApp (\a -> closeDoc (appDocKey a) a)
     removeFile previewFile
@@ -860,7 +866,7 @@ selftestIn dir mfile say = do
     awaitReading 2
     edFontSize . appEditor <$> getApp >>= assertEq "invalid config kept previous font size" 20
     treeRootBeforeCfg <- FT.ftRoot . appTree <$> getApp
-    chordWith ctrlShiftM 'p' >> typed "open settings file" >> key plain KeyEnter >> idle
+    chordWith primaryShiftM 'p' >> typed "open settings file" >> key plain KeyEnter >> idle
     openedCfgPath <- appPath <$> getApp
     assert (maybe False (equalFilePath cfgFile) openedCfgPath) ("Open Settings File opened " <> show openedCfgPath)
     FT.ftRoot . appTree <$> getApp >>= \r -> assert (equalFilePath r treeRootBeforeCfg) "Open Settings File changed file tree root"

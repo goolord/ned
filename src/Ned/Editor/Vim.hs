@@ -8,6 +8,7 @@ module Ned.Editor.Vim
   , Clip (..)
   , newVim
   , vimKeys
+  , vimKeysWith
   , feedKeys
   , appStep
   , vimSettle
@@ -25,11 +26,11 @@ import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.NanoRope.Measured as Rope
-import NanoUI (Input (..), Key (..), Modifiers (..), NanoUI, getClipboard, setClipboard)
+import NanoUI (Input (..), Key (..), Modifiers (..), NanoUI, getClipboard, noModifiers, setClipboard)
 import NanoUI.Input (inputKeysElem)
 import Ned.Buffer (Buffer)
 import qualified Ned.Buffer as B
-import Ned.Editor.Keys (applyKeys)
+import Ned.Editor.Keys (Keymap, applyKeysWith, hostKeymap, isPrimary)
 import Ned.Editor.Tabular (compilePattern, expandRange, parseTabular, posix, tabularizeLines)
 import Ned.Text (clamp, classOf, indentOf, isWordChar, longLineLimit, showT)
 import Text.Read (readMaybe)
@@ -151,21 +152,27 @@ appStep s
 --------------------------------------------------------------------------------
 
 vimKeys :: Input -> Int -> Vim -> Buffer -> NanoUI (Vim, Buffer)
-vimKeys inp page v b = case vimMode v of
+vimKeys = vimKeysWith hostKeymap (Clip getClipboard (void . setClipboard))
+
+-- | Keymap-parameterized 'vimKeys' with an injectable clipboard for headless tests.
+vimKeysWith :: Monad m => Keymap -> Clip m -> Input -> Int -> Vim -> Buffer -> m (Vim, Buffer)
+vimKeysWith km clip inp page v b = case vimMode v of
   Insert
-    | KeyEscape `elem` keys -> applyKeys inp page b >>= feed "\ESC"
-    | modCtrl mods && not (modAlt mods) && KeyChar 'w' `elem` keys -> feed "\ETB" b
-    | otherwise -> (v,) <$> applyKeys inp page b
+    | KeyEscape `elem` keys -> applyEdits b >>= feed "\ESC"
+    | ctrlOnly && KeyChar 'w' `elem` keys -> feed "\ETB" b
+    | otherwise -> (v,) <$> applyEdits b
   _
-    | modCtrl mods && not (modAlt mods) -> case traverse control [c | KeyChar c <- keys] of
-        Just cs@(_ : _) -> feed cs b
-        _ -> vimSettle True v <$> applyKeys inp page b
+    | ctrlOnly, Just cs@(_ : _) <- traverse control [c | KeyChar c <- keys] ->
+        feed cs b
+    | isPrimary km mods -> vimSettle True v <$> applyEdits b
+    | modCtrl mods && not (modAlt mods) || modSuper mods -> pure (v, b)
     | otherwise ->
         feedKeys clip page (concatMap accelerate (mapMaybe named keys ++ T.unpack (inputChars inp))) (v {vimHeld = held}, b)
   where
     mods = inputModifiers inp
     keys = toList (inputKeys inp)
-    clip = Clip getClipboard (void . setClipboard)
+    ctrlOnly = mods == noModifiers {modCtrl = True}
+    applyEdits = applyKeysWith km (clipGet clip) (\t -> True <$ clipSet clip t) inp page
     feed ks = feedKeys clip page ks . (v,)
     held
       | any repeating [KeyChar 'j', KeyChar 'k', KeyDown, KeyUp] = vimHeld v + 1

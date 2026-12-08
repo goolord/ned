@@ -94,7 +94,7 @@ defaultConfigText =
     [ "-- ned configuration. Include only the fields you want to override."
     , "{ -- UI font size (menus, bars, file tree), in points."
     , "  uiFontSize = 16.0"
-    , "  -- Buffer and picker font size, in points (Ctrl+0 resets zoom to this)."
+    , "  -- Buffer and picker font size, in points (" <> (if isMac then "Cmd+0" else "Ctrl+0") <> " resets zoom to this)."
     , ", bufferFontSize = 15.0"
     , "  -- UI scale multiplier (0.0 follows display DPI)."
     , ", scale = 1.0"
@@ -264,6 +264,9 @@ checkFonts cfg = do
 
 isWindows :: Bool
 isWindows = os == "mingw32"
+
+isMac :: Bool
+isMac = os == "darwin"
 
 isFontFile :: FilePath -> Bool
 isFontFile path = map toLower (takeExtension path) `elem` [".ttf", ".otf", ".ttc", ".otc"]

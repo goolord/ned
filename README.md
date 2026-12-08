@@ -56,6 +56,8 @@ Keep `C:\msys64\ucrt64\bin` on your `PATH` when running `ned.exe`.
 
 ## Shortcuts
 
+On macOS, use `Cmd` instead of `Ctrl` for the shortcuts below (with `Cmd+Shift+Z` for redo, `Option` for word motion/deletion, and `Cmd+Left`/`Right`/`Up`/`Down` for line and document ends), except `Ctrl+Tab` / `Ctrl+Shift+Tab` (or `Cmd+Shift+]` / `Cmd+Shift+[`) and the picker's `Ctrl+N` / `Ctrl+P` / `Ctrl+U` / `Ctrl+D`.
+
 | Key | Action |
 |-----|--------|
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+Shift+O` / `Ctrl+Shift+W` / `Ctrl+S` / `Ctrl+Shift+S` | New tab / open / open directory / open workspace / save / save as |
@@ -76,7 +78,7 @@ Keep `C:\msys64\ucrt64\bin` on your `PATH` when running `ned.exe`.
 
 ## Vim keys
 
-Turn Vim keys off from the View menu. Insert mode keeps the shortcuts above, except `Ctrl+N`, `Ctrl+P`, and `Ctrl+W`, which behave as in Vim; new tab, find file, and close tab remain on the File menu. Yanks and puts use the system clipboard.
+Turn Vim keys off from the View menu. Insert mode keeps the shortcuts above, except `Ctrl+N`, `Ctrl+P`, and `Ctrl+W`, which behave as in Vim (on macOS, `Cmd+N`, `Cmd+P`, and `Cmd+W` remain available because Vim keeps `Ctrl`); new tab, find file, and close tab remain on the File menu. Yanks and puts use the system clipboard.
 
 | Category | Keys |
 |----------|------|

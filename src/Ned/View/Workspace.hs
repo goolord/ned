@@ -77,7 +77,7 @@ workspaceBody size promptH rowH pageSize state = do
               buttonContentWith' (tight . padXY 10 0 . fixedH 26 . gap 6 . itemsCenter) $ do
                 svgIconWith (fixedWH 13 13) folderOpenIcon
                 labelWith (tight . fontSizeScale 0.84) "Browse\x2026"
-          tooltip bResp "Open directory dialog (Ctrl+Shift+O)"
+          tooltip bResp ("Open directory dialog (" <> K.shortcutLabel chordOpenDir <> ")")
           pure (resp, q, respClicked bResp)
     wasCleared <- liftIO (readIORef cleared)
     let query = if wasCleared then "" else rawQuery
@@ -129,7 +129,7 @@ workspaceBody size promptH rowH pageSize state = do
           1 -> "1 workspace"
           _ -> showT (cursor + 1) <> " of " <> showT count
       flex
-      labelWith (tight . fontMuted . fontSizeScale 0.8) "\x2191/\x2193 select   \x00B7   Enter open   \x00B7   Ctrl+Shift+O browse   \x00B7   Esc close"
+      labelWith (tight . fontMuted . fontSizeScale 0.8) ("\x2191/\x2193 select   \x00B7   Enter open   \x00B7   " <> K.shortcutLabel chordOpenDir <> " browse   \x00B7   Esc close")
     pure $ case chosenAction of
       Just (WorkspaceRemove p) -> (Just (removeWorkspaceEntry p nextState), Just (WorkspaceRemove p))
       Just act -> (Nothing, Just act)

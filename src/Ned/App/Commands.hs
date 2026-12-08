@@ -32,6 +32,7 @@ module Ned.App.Commands
   , savePicked
 
     -- * Shortcuts
+  , onMac
   , chordNew
   , chordOpen
   , chordOpenDir
@@ -43,6 +44,12 @@ module Ned.App.Commands
   , chordCloseTab
   , chordNextTab
   , chordPrevTab
+  , chordUndo
+  , chordRedo
+  , chordCut
+  , chordCopy
+  , chordPaste
+  , chordSelectAll
   , chordFind
   , chordGrep
   , chordGoto
@@ -54,6 +61,7 @@ module Ned.App.Commands
   , chordZoomReset
   , chordDefinition
   , vimChords
+  , completionChords
 
     -- * Bars, toggles, and overlays
   , openBar
@@ -310,38 +318,54 @@ saveFront ref path = do
 -- Shortcuts
 --------------------------------------------------------------------------------
 
+onMac :: Bool
+onMac = modSuper primaryModifiers
+
 chordNew, chordOpen, chordOpenDir, chordOpenWorkspace, chordFindFile, chordSave, chordSaveAs, chordQuit :: K.Shortcut
-chordNew = K.ctrl <> K.key 'n'
-chordOpen = K.ctrl <> K.key 'o'
-chordOpenDir = K.ctrl <> K.shift <> K.key 'o'
-chordOpenWorkspace = K.ctrl <> K.shift <> K.key 'w'
-chordFindFile = K.ctrl <> K.key 'p'
-chordSave = K.ctrl <> K.key 's'
-chordSaveAs = K.ctrl <> K.shift <> K.key 's'
-chordQuit = K.ctrl <> K.key 'q'
+chordNew = K.cmdOrCtrl <> K.key 'n'
+chordOpen = K.cmdOrCtrl <> K.key 'o'
+chordOpenDir = K.cmdOrCtrl <> K.shift <> K.key 'o'
+chordOpenWorkspace = K.cmdOrCtrl <> K.shift <> K.key 'w'
+chordFindFile = K.cmdOrCtrl <> K.key 'p'
+chordSave = K.cmdOrCtrl <> K.key 's'
+chordSaveAs = K.cmdOrCtrl <> K.shift <> K.key 's'
+chordQuit = K.cmdOrCtrl <> K.key 'q'
 
 chordCloseTab, chordNextTab, chordPrevTab :: K.Shortcut
-chordCloseTab = K.ctrl <> K.key 'w'
+chordCloseTab = K.cmdOrCtrl <> K.key 'w'
 chordNextTab = K.ctrl <> K.key KeyTab
 chordPrevTab = K.ctrl <> K.shift <> K.key KeyTab
 
+chordUndo, chordRedo, chordCut, chordCopy, chordPaste, chordSelectAll :: K.Shortcut
+chordUndo = K.cmdOrCtrl <> K.key 'z'
+chordRedo = if onMac then K.cmdOrCtrl <> K.shift <> K.key 'z' else K.cmdOrCtrl <> K.key 'y'
+chordCut = K.cmdOrCtrl <> K.key 'x'
+chordCopy = K.cmdOrCtrl <> K.key 'c'
+chordPaste = K.cmdOrCtrl <> K.key 'v'
+chordSelectAll = K.cmdOrCtrl <> K.key 'a'
+
 chordFind, chordGrep, chordGoto, chordTree, chordZoomIn, chordZoomOut, chordZoomReset :: K.Shortcut
-chordFind = K.ctrl <> K.key 'f'
-chordGrep = K.ctrl <> K.shift <> K.key 'f'
-chordGoto = K.ctrl <> K.key 'g'
-chordTree = K.ctrl <> K.key 'b'
-chordZoomIn = K.ctrl <> K.key '='
-chordZoomOut = K.ctrl <> K.key '-'
-chordZoomReset = K.ctrl <> K.key '0'
+chordFind = K.cmdOrCtrl <> K.key 'f'
+chordGrep = K.cmdOrCtrl <> K.shift <> K.key 'f'
+chordGoto = K.cmdOrCtrl <> K.key 'g'
+chordTree = K.cmdOrCtrl <> K.key 'b'
+chordZoomIn = K.cmdOrCtrl <> K.key '='
+chordZoomOut = K.cmdOrCtrl <> K.key '-'
+chordZoomReset = K.cmdOrCtrl <> K.key '0'
 
 chordDefinition, chordCommandPalette, chordMarkdownPreview :: K.Shortcut
-chordDefinition = K.ctrl <> K.key ']'
-chordCommandPalette = K.ctrl <> K.shift <> K.key 'p'
-chordMarkdownPreview = K.ctrl <> K.shift <> K.key 'm'
+chordDefinition = K.cmdOrCtrl <> K.key ']'
+chordCommandPalette = K.cmdOrCtrl <> K.shift <> K.key 'p'
+chordMarkdownPreview = K.cmdOrCtrl <> K.shift <> K.key 'm'
 
 -- | Chords yielded to Vim when Vim mode is enabled (still reachable via menus/leader/Ex).
+-- On macOS, Cmd+N/P/W do not collide with Vim's Ctrl+N/P/W, so they remain bound.
 vimChords :: [K.Shortcut]
-vimChords = [chordNew, chordFindFile, chordCloseTab]
+vimChords = [K.ctrl <> K.key 'n', K.ctrl <> K.key 'p', K.ctrl <> K.key 'w']
+
+-- | Chords yielded to the completion menu while it is open.
+completionChords :: [K.Shortcut]
+completionChords = [K.ctrl <> K.key 'n', K.ctrl <> K.key 'p']
 
 --------------------------------------------------------------------------------
 -- Bars, toggles, and overlays
@@ -469,48 +493,49 @@ data PaletteCommand = PaletteCommand
 commandPaletteCommands :: IORef App -> App -> [PaletteCommand]
 commandPaletteCommands ref app =
   concat
-    [ [ cmd "New File" "Ctrl+N" (newFile ref)
-      , cmd "Open File..." "Ctrl+O" (openDialog ref)
-      , cmd "Open Workspace..." "Ctrl+Shift+W" (openWorkspaceModal ref)
-      , cmd "Open Directory..." "Ctrl+Shift+O" (openDirectoryDialog ref)
-      , cmd "Open Settings File" "" (openSettingsFile ref)
-      , cmd "Find File..." "Ctrl+P" (openPicker ref P.fileSource)
-      , cmd "Save" "Ctrl+S" (save ref False)
-      , cmd "Save As..." "Ctrl+Shift+S" (save ref True)
-      , cmd "Close Tab" "Ctrl+W" (closeTab ref (appDocKey app))
-      , cmd "Quit" "Ctrl+Q" (guarded ref PendingQuit)
-      , cmd "Find..." "Ctrl+F" (openBar ref BarFind)
-      , cmd "Search in Files..." "Ctrl+Shift+F" (openPicker ref P.grepSource)
-      , cmd "Go to Line..." "Ctrl+G" (openBar ref BarGoto)
-      , cmd "Go to Definition" "Ctrl+]" (gotoDefinition ref)
-      , cmd "Toggle File Tree" "Ctrl+B" (toggleTree ref)
-      , cmd "Zoom In" "Ctrl+= / Ctrl++" (zoom ref (* 1.1))
-      , cmd "Zoom Out" "Ctrl+-" (zoom ref (/ 1.1))
-      , cmd "Reset Zoom" "Ctrl+0" (resetZoom ref)
-      , cmd "Toggle Indentation Marks" "" (toggleWhitespace ref)
-      , cmd "Toggle Vim Keys" "" (toggleVimKeys ref)
-      , cmd "Toggle Tabs and Spaces" "" (toggleTabs ref)
-      , cmd "Toggle Line Endings" "" (toggleEol ref)
+    [ [ bound "New File" chordNew (newFile ref)
+      , bound "Open File..." chordOpen (openDialog ref)
+      , bound "Open Workspace..." chordOpenWorkspace (openWorkspaceModal ref)
+      , bound "Open Directory..." chordOpenDir (openDirectoryDialog ref)
+      , plain "Open Settings File" (openSettingsFile ref)
+      , bound "Find File..." chordFindFile (openPicker ref P.fileSource)
+      , bound "Save" chordSave (save ref False)
+      , bound "Save As..." chordSaveAs (save ref True)
+      , bound "Close Tab" chordCloseTab (closeTab ref (appDocKey app))
+      , bound "Quit" chordQuit (guarded ref PendingQuit)
+      , bound "Find..." chordFind (openBar ref BarFind)
+      , bound "Search in Files..." chordGrep (openPicker ref P.grepSource)
+      , bound "Go to Line..." chordGoto (openBar ref BarGoto)
+      , bound "Go to Definition" chordDefinition (gotoDefinition ref)
+      , bound "Toggle File Tree" chordTree (toggleTree ref)
+      , PaletteCommand "Zoom In" (K.shortcutLabel chordZoomIn <> " / " <> K.shortcutLabel (K.cmdOrCtrl <> K.key '+')) (zoom ref (* 1.1))
+      , bound "Zoom Out" chordZoomOut (zoom ref (/ 1.1))
+      , bound "Reset Zoom" chordZoomReset (resetZoom ref)
+      , plain "Toggle Indentation Marks" (toggleWhitespace ref)
+      , plain "Toggle Vim Keys" (toggleVimKeys ref)
+      , plain "Toggle Tabs and Spaces" (toggleTabs ref)
+      , plain "Toggle Line Endings" (toggleEol ref)
       ]
-    , [cmd "Next Tab" "Ctrl+Tab" (stepTab ref True) | manyTabs app]
-    , [cmd "Previous Tab" "Ctrl+Shift+Tab" (stepTab ref False) | manyTabs app]
-    , [cmd "Undo" "Ctrl+Z" (onBuffer ref B.undo) | B.canUndo buf]
-    , [cmd "Redo" "Ctrl+Y" (onBuffer ref B.redo) | B.canRedo buf]
-    , [ cmd "Cut" "Ctrl+X" (onBufferIO ref clipboardCut)
-      , cmd "Copy" "Ctrl+C" (onBufferIO ref clipboardCopy)
-      , cmd "Paste" "Ctrl+V" (onBufferIO ref clipboardPaste)
-      , cmd "Select All" "Ctrl+A" (selectAllText ref)
+    , [bound "Next Tab" chordNextTab (stepTab ref True) | manyTabs app]
+    , [bound "Previous Tab" chordPrevTab (stepTab ref False) | manyTabs app]
+    , [bound "Undo" chordUndo (onBuffer ref B.undo) | B.canUndo buf]
+    , [bound "Redo" chordRedo (onBuffer ref B.redo) | B.canRedo buf]
+    , [ bound "Cut" chordCut (onBufferIO ref clipboardCut)
+      , bound "Copy" chordCopy (onBufferIO ref clipboardCopy)
+      , bound "Paste" chordPaste (onBufferIO ref clipboardPaste)
+      , bound "Select All" chordSelectAll (selectAllText ref)
       ]
-    , [cmd "Toggle Markdown Preview" "Ctrl+Shift+M" (toggleMarkdownPreview ref) | langName (edLang (appEditor app)) == "Markdown"]
-    , [cmd "Move Preview into Source Tabs" "" (moveMarkdownPreviewIntoTabs ref) | hasSeparateMarkdownPreview app]
-    , [cmd "Reveal Current File" "" (for_ (appPath app) (onTree ref . FT.reveal)) | isJust (appPath app)]
-    , [cmd "Open Parent Folder" "" (onTree ref FT.parentRoot) | FT.hasParentRoot (appTree app)]
-    , [ cmd "Refresh File Tree" "" (onTree ref FT.refresh)
-      , cmd "Collapse File Tree" "" (onTree ref FT.collapseAll)
+    , [bound "Toggle Markdown Preview" chordMarkdownPreview (toggleMarkdownPreview ref) | langName (edLang (appEditor app)) == "Markdown"]
+    , [plain "Move Preview into Source Tabs" (moveMarkdownPreviewIntoTabs ref) | hasSeparateMarkdownPreview app]
+    , [plain "Reveal Current File" (for_ (appPath app) (onTree ref . FT.reveal)) | isJust (appPath app)]
+    , [plain "Open Parent Folder" (onTree ref FT.parentRoot) | FT.hasParentRoot (appTree app)]
+    , [ plain "Refresh File Tree" (onTree ref FT.refresh)
+      , plain "Collapse File Tree" (onTree ref FT.collapseAll)
       ]
     ]
   where
-    cmd = PaletteCommand
+    bound name chord = PaletteCommand name (K.shortcutLabel chord)
+    plain name = PaletteCommand name ""
     buf = edBuffer (appEditor app)
 
 toggleMarkdownPreview :: IORef App -> NanoUI ()

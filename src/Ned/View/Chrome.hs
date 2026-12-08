@@ -30,7 +30,6 @@ import NanoUI.Backend.Sdl (CaptionOptions (..), defaultCaptionOptions, defaultRe
 import NanoUI.Chrome (CaptionConfig (..), WindowFrame (..), captionBarHeight, defaultCaptionConfig, windowFrame)
 import NanoUI.Input (inputKeysElem)
 import NanoUI.Shortcut (Shortcut)
-import qualified NanoUI.Shortcut as K
 import NanoUI.Widgets.Custom (DrawOp (..), drawingVersioned)
 import Ned.App.Commands
 import Ned.App.State
@@ -165,14 +164,14 @@ appMenuBody ref app = \case
 
 editEntries :: IORef App -> Buffer -> NanoUI ()
 editEntries ref buf = do
-  menuEntry ref (B.canUndo buf) "Undo" (Just (K.ctrl <> K.key 'z')) (onBuffer ref B.undo)
-  menuEntry ref (B.canRedo buf) "Redo" (Just (K.ctrl <> K.key 'y')) (onBuffer ref B.redo)
+  menuEntry ref (B.canUndo buf) "Undo" (Just chordUndo) (onBuffer ref B.undo)
+  menuEntry ref (B.canRedo buf) "Redo" (Just chordRedo) (onBuffer ref B.redo)
   menuSeparator
-  menuRow ref "Cut" (Just (K.ctrl <> K.key 'x')) (onBufferIO ref clipboardCut)
-  menuRow ref "Copy" (Just (K.ctrl <> K.key 'c')) (onBufferIO ref clipboardCopy)
-  menuRow ref "Paste" (Just (K.ctrl <> K.key 'v')) (onBufferIO ref clipboardPaste)
+  menuRow ref "Cut" (Just chordCut) (onBufferIO ref clipboardCut)
+  menuRow ref "Copy" (Just chordCopy) (onBufferIO ref clipboardCopy)
+  menuRow ref "Paste" (Just chordPaste) (onBufferIO ref clipboardPaste)
   menuSeparator
-  menuRow ref "Select All" (Just (K.ctrl <> K.key 'a')) (selectAllText ref)
+  menuRow ref "Select All" (Just chordSelectAll) (selectAllText ref)
 
 editorMenu :: IORef App -> Buffer -> NanoUI ()
 editorMenu ref buf = do

@@ -57,8 +57,12 @@ pickerBody listSize previewSize bodyW pk0 = do
   columnWith (tight . gap 0 . fillW . fillH) $ do
     (pk3, chosen, closed) <- rowWith (tight . gap 0 . fillW . grow) $ do
       (pk2, chosen, closed) <- columnWith (tight . gap 0 . fixedW rowsW . fillH) $ do
-        (resp, typed) <- prompt listSize headH pk0
+        inp <- askInput
+        (resp, typed0) <- prompt listSize headH pk0
         holdFocus (respId resp)
+        let scrollPreview = chorded inp 'u' || chorded inp 'd'
+            typed = if scrollPreview then pkTyped pk0 else typed0
+        when (scrollPreview && typed0 /= pkTyped pk0) requestFrame
         pk1 <- liftIO (restock pk0 typed (respSubmitted resp))
         liftIO (untilSettled pk1) >>= mapM_ wakeAfter
         separator

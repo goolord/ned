@@ -48,21 +48,26 @@ appChords ref app = do
   unless (null (inputKeys inp)) $
     if modalUp app
       then when (isJust (appPicker app)) (forM_ (zoomBindings ref) (\(chord, action) -> when (K.shortcutIn chord inp) action))
-      else
+      else do
         forM_ bindings $ \(chord, action) ->
-          unless (isJust (edCompletion (appEditor app)) && chord `elem` [chordNew, chordFindFile]) $
+          unless (isJust (edCompletion (appEditor app)) && chord `elem` completionChords) $
             whenM (shortcut chord) action
+        -- Dispatch Vim pane navigation directly so macOS Emacs Ctrl+H/Ctrl+K claims do not swallow it.
+        when (vimOn && T.null (appOpenMenu app)) $
+          forM_ ("hjkl" :: String) $ \c ->
+            when (K.shortcutIn (K.ctrl <> K.key c) inp) (focusToward ref c)
   when (inputKeysElem KeyEscape (inputKeys inp) && appBar app /= BarNone && not (modalUp app)) (closeBar ref)
   where
+    vimOn = isJust (edVim (appEditor app))
     bindings
-      | isJust (edVim (appEditor app)) = filter ((`notElem` vimChords) . fst) (appBindings ref) <> vimBindings ref
+      | vimOn = filter ((`notElem` vimChords) . fst) (appBindings ref) <> [(K.ctrl <> K.key ']', gotoDefinition ref) | onMac]
       | otherwise = appBindings ref
 
 zoomBindings :: IORef App -> [(K.Shortcut, NanoUI ())]
 zoomBindings ref =
   [ (chordZoomIn, zoom ref (* 1.1))
-  , (K.ctrl <> K.shift <> K.key '=', zoom ref (* 1.1))
-  , (K.ctrl <> K.key '+', zoom ref (* 1.1))
+  , (K.cmdOrCtrl <> K.shift <> K.key '=', zoom ref (* 1.1))
+  , (K.cmdOrCtrl <> K.key '+', zoom ref (* 1.1))
   , (chordZoomOut, zoom ref (/ 1.1))
   , (chordZoomReset, resetZoom ref)
   ]
@@ -90,10 +95,8 @@ appBindings ref =
   , (chordFindFile, openPicker ref fileSource)
   , (chordDefinition, gotoDefinition ref)
   ]
+    <> [(K.super <> K.shift <> K.key c, stepTab ref fwd) | onMac, (c, fwd) <- [(']', True), ('[', False)]]
     <> zoomBindings ref
-
-vimBindings :: IORef App -> [(K.Shortcut, NanoUI ())]
-vimBindings ref = [(K.ctrl <> K.key c, focusToward ref c) | c <- "hjkl"]
 
 syncTitle :: IORef App -> App -> NanoUI ()
 syncTitle ref app =

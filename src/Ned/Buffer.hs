@@ -66,6 +66,8 @@ module Ned.Buffer
   , deleteForward
   , deleteWordBack
   , deleteWordForward
+  , deleteLineStart
+  , deleteLineEnd
   , deleteSelection
   , replace
   , completeWord
@@ -487,6 +489,16 @@ deleteWordBack b
 deleteWordForward b
   | hasSelection b = deleteSelection b
   | otherwise = edit EditOther (bufCursor b) (wordRightOf b (bufCursor b)) T.empty b
+
+deleteLineStart, deleteLineEnd :: Buffer -> Buffer
+deleteLineStart b
+  | hasSelection b = deleteSelection b
+  | otherwise = edit EditOther (lineStart b (lineOf b (bufCursor b))) (bufCursor b) T.empty b
+deleteLineEnd b
+  | hasSelection b = deleteSelection b
+  | otherwise =
+      let ln = lineOf b (bufCursor b)
+       in edit EditOther (bufCursor b) (lineStart b ln + lineLength b ln) T.empty b
 
 indentUnit :: Buffer -> Text
 indentUnit b = if bufTabs b then "\t" else T.replicate tabWidth " "

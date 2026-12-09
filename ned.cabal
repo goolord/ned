@@ -139,6 +139,7 @@ test-suite ned-test
         filepath,
         ned,
         nano-ui,
+        nano-ui-markdown,
         nano-rope,
         text,
         vector

@@ -3,13 +3,14 @@ module Main (main) where
 
 import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar, threadDelay, tryTakeMVar)
 import Control.Exception (SomeException, bracket, try)
-import Control.Monad (forM_, unless, void)
+import Control.Monad (forM, forM_, unless, void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import Data.Char (toLower)
+import Data.Foldable (toList)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import qualified Data.IntMap.Strict as IM
-import Data.List (sortOn)
+import Data.List (find, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
@@ -19,14 +20,22 @@ import qualified Data.Text.NanoRope.Measured as Rope
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import NanoUI (Input (..), Key (..), Modifiers (..), Rect (..), Theme (..), V2 (..), noModifiers)
+import NanoUI.Backend (FontMetrics (..))
 import NanoUI.Input (emptyInput, inputKeysFromList)
+import NanoUI.Internal.Context (CustomDrawingEntry (..), lookupCustomDrawing)
+import NanoUI.Internal.Widgets.Custom (mkCustomDrawContext)
+import NanoUI.Markdown (parseMarkdown)
 import qualified NanoUI.Shortcut as K
+import NanoUI.Testing (Context, NodeType (..), ctxFontMetrics, newPixelContext)
+import NanoUI.Testing.Assert (withInput)
+import NanoUI.Testing.Harness (nodesOfType)
+import qualified NanoUI.Testing.Sim as Sim
 import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Widgets.Custom (DrawOp (..))
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
 import Ned.App.Commands (PaletteCommand (..), chordCloseTab, chordCommandPalette, chordCopy, chordFindFile, chordNew, chordNextTab, chordPaste, chordPrevTab, chordQuit, chordRedo, chordSave, chordSettings, chordZoomIn, commandPaletteCommands, completionChords, onMac, vimChords)
 import Ned.App.Layout (loadLayout, saveLayout)
-import Ned.App.State (App (appEditor, appLayout, appPath, appStatus, appTree, appTreeShown, appWorkspaceHistory), WindowLayout (..), newApp, openDirectoryPath, openSettingsFilePath, removeWorkspaceFromHistory)
+import Ned.App.State (App (appEditor, appHover, appLayout, appPath, appStatus, appTree, appTreeShown, appWorkspaceHistory), Tip (..), WindowLayout (..), hoverAt, newApp, openDirectoryPath, openSettingsFilePath, removeWorkspaceFromHistory)
 import Ned.App.Workspace
 import Ned.Editor (Editor (edBuffer, edLexCache), lexCacheFor, newEditor)
 import qualified Ned.FileTree as FT
@@ -45,6 +54,7 @@ import qualified Ned.Lsp as Lsp
 import Ned.Picker (Item (..), Source (..), fileSource, grepSource, relative)
 import Ned.Picker.Grep (grepHit)
 import Ned.Theme (languageTint, vimModeColor)
+import Ned.View (appView, parseLocalFileLink)
 import Ned.View.Code (Grid (..), codeOps)
 import Ned.View.SplitGrid (SplitDrop (..), closePaneIn, dividerW, layoutSplitTree, outerDropTarget, outerGridNode, outerLayout, outerOrientation, resolvePaneDrop, setSplitRatio, splitPaneIn)
 import System.Directory (createDirectoryIfMissing, findExecutable, getTemporaryDirectory, removeFile, removePathForcibly)
@@ -950,6 +960,39 @@ runTests = do
   Lsp.stopServers stallServers
   timeout 3000000 (takeMVar stallDone) >>= check "stopServers interrupts in-flight startup" (Just ())
 
+  -- Hover Markdown links -----------------------------------------------------
+  check "parseLocalFileLink parses POSIX source file with #L line" (Just ("/Users/zach/Dev/ned/src/Ned/App.hs", Just 41)) (parseLocalFileLink "file:///Users/zach/Dev/ned/src/Ned/App.hs#L42")
+  check "parseLocalFileLink parses Windows drive path with #L range" (Just ("C:/Users/zach/My Dir/Foo.hs", Just 9)) (parseLocalFileLink "file:///C:/Users/zach/My%20Dir/Foo.hs#L10-L15")
+  check "parseLocalFileLink leaves local Haddock HTML docs for browser" Nothing (parseLocalFileLink "file:///Users/zach/.cabal/store/doc/html/Data-Text.html#v:pack")
+  check "parseLocalFileLink leaves https URLs for browser" Nothing (parseLocalFileLink "https://hackage.haskell.org/package/base/docs/Prelude.html#v:<$>")
+
+  hoverTarget <- (</> "ned-hover-link-target.hs") <$> getTemporaryDirectory
+  TIO.writeFile hoverTarget "line1\nline2\nline3\nline4\n"
+  hoverBase0 <- newApp defaultConfig {cfgShowFileTree = False}
+  let hoverBg = T.unlines ["bg line " <> T.pack (show i) | i <- [1 .. 25 :: Int]]
+      hoverBase = hoverBase0 {appEditor = (appEditor hoverBase0) {edBuffer = B.fromText hoverBg}}
+      hoverTargetUri =
+        "file://"
+          <> (if take 1 hoverTarget == "/" then "" else "/")
+          <> T.replace "\\" "/" (T.replace " " "%20" (T.pack hoverTarget))
+          <> "#L3"
+      hoverDoc = parseMarkdown ("```haskell\nfoo :: Int\n```\n\nGo to [SourceLink](" <> hoverTargetUri <> ")")
+      hoverStart = hoverBase {appHover = Just (hoverAt hoverBase, TipDoc hoverDoc)}
+  hoverRef <- newIORef hoverStart
+  hoverCtx <- newPixelContext
+  Sim.runSim hoverCtx failures (withInput 900 600) (appView hoverRef) $ do
+    mPos <- Sim.onContext (drawnWordPoint "SourceLink")
+    case mPos of
+      Nothing -> Sim.onContext (\_ -> check "hover link word drawn" True False)
+      Just pos -> do
+        void (Sim.moveTo (Sim.At pos))
+        void (Sim.click (Sim.At pos))
+  hoverAfter <- readIORef hoverRef
+  check "clicking hover link opens local source file" (Just hoverTarget) (appPath hoverAfter)
+  check "clicking hover link jumps to #L3 line" (2, 0) (B.cursorPosition (edBuffer (appEditor hoverAfter)))
+  check "clicking hover local link closes hover popup" True (isNothing (appHover hoverAfter))
+  removeFile hoverTarget
+
   n <- readIORef failures
   if n == 0
     then putStrLn "ned-test: all passed"
@@ -994,6 +1037,19 @@ expect failures name want got =
   unless (want == got) $ do
     modifyIORef' failures (+ 1)
     putStrLn ("FAIL " <> name <> "\n  expected " <> show want <> "\n  got      " <> show got)
+
+drawnWordPoint :: Text -> Context -> IO (Maybe V2)
+drawnWordPoint needle ctx = do
+  nodes <- nodesOfType NodeDrawing ctx
+  ops <- fmap concat . forM nodes $ \(wid, r) -> do
+    entry <- lookupCustomDrawing ctx wid
+    cdc <- mkCustomDrawContext ctx (ctxFontMetrics ctx) wid
+    pure [toList (cdrBuild e cdc r) | Just e <- [entry]]
+  let hit = find (\case DrawTextStyled _ _ _ t _ -> t == needle; _ -> False) (concat ops)
+      lh = fmLineHeight (ctxFontMetrics ctx)
+  pure $ case hit of
+    Just (DrawTextStyled tx ty _ _ _) -> Just (V2 (tx + 4) (ty + lh / 2))
+    _ -> Nothing
 
 --------------------------------------------------------------------------------
 -- Model test

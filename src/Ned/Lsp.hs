@@ -15,6 +15,7 @@ module Ned.Lsp
   , languageId
   , toUtf16
   , fromUtf16
+  , uriPath
   , Latest
   , newLatest
   , handLatest
@@ -33,7 +34,7 @@ import Data.Functor ((<&>))
 import Data.IORef
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -329,8 +330,9 @@ pathUri path = "file://" <> T.pack (concatMap escape (BS.unpack (T.encodeUtf8 (T
 
 uriPath :: Text -> Maybe FilePath
 uriPath uri = do
-  rest <- T.stripPrefix "file://" uri
-  let path = T.unpack (T.decodeUtf8Lenient (BS.pack (unescape (T.unpack rest))))
+  rest0 <- T.stripPrefix "file://" uri
+  let rest = fromMaybe rest0 (T.stripPrefix "localhost" rest0)
+      path = T.unpack (T.decodeUtf8Lenient (BS.pack (unescape (T.unpack rest))))
   -- Strip leading slash on Windows drive paths (file:///C:/x -> C:/x).
   pure $ case path of
     '/' : d : ':' : more -> d : ':' : more

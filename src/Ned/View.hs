@@ -3,10 +3,12 @@ module Ned.View
   ( appView
   , blankView
   , tracedView
+  , parseLocalFileLink
   ) where
 
-import Control.Monad (unless, void, when)
-import Data.Char (isSpace, toUpper)
+import Control.Applicative ((<|>))
+import Control.Monad (join, unless, void, when)
+import Data.Char (isDigit, isSpace, toLower, toUpper)
 import Data.Foldable (for_, traverse_)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, intercalate)
@@ -39,7 +41,7 @@ import Ned.Editor (Editor (..))
 import Ned.Editor.Vim (Vim (..))
 import Ned.FileTree (FileTree (..), minTreeWidth, rootName)
 import Ned.Highlight (Lang, LexState (LexNormal), Span (..), TokenKind (TokPlain), langName, languageNamed, lexLine, plainText)
-import Ned.Lsp (Diagnostic (..), severityName)
+import Ned.Lsp (Diagnostic (..), severityName, uriPath)
 import Ned.Picker (Item (..))
 import Ned.Theme (colDiagnostic, colPreview, modalSurface, paneChrome, tokenColor, tokenWeight)
 import Ned.View.Chrome
@@ -49,7 +51,10 @@ import Ned.View.Picker (pickerOverlay)
 import Ned.View.SplitGrid
 import Ned.View.Tree (fileTreePanel)
 import Ned.View.Workspace (workspaceOverlay)
+import System.Directory (doesFileExist)
+import System.FilePath (takeExtension)
 import Text.Printf (printf)
+import Text.Read (readMaybe)
 
 --------------------------------------------------------------------------------
 -- Main frame
@@ -246,17 +251,61 @@ hoverPopup ref caret = do
         _ -> Nothing
       bareScroll = defaultScrollConfig {scrollBare = True}
       hoverSize = max 12 (uiSize * 0.92)
-  (resp, _) <-
+  (resp, clicked) <-
     styled modalSurface $
       popupWith' (constVar (isJust shown)) (defaultPopupConfig (AnchorRect caret)) {popupPlacement = PlacementBelow} (fixedW 560 . maxH 420 . padXY 4 4) $
-        for_ shown $ \case
-          TipDoc doc ->
+        case shown of
+          Just (TipDoc doc) ->
             scrollConfigured bareScroll (fillW . padXY 4 2) $
-              void (markdownConfigured (appMarkdownLayout a) (codeColoured (appMarkdownCodeCache a) hoverSize (edLang (appEditor a))) {mdText = fontSize hoverSize} doc)
-          TipDiagnostics ds ->
-            scrollConfigured bareScroll (padXY 4 2 . tight . gap 10 . fillW) $
-              sequence_ (intercalate [separator] (map ((: []) . diagnosticTip hoverSize) ds))
+              markdownConfigured (appMarkdownLayout a) (codeColoured (appMarkdownCodeCache a) hoverSize (edLang (appEditor a))) {mdText = fontSize hoverSize} doc
+          Just (TipDiagnostics ds) ->
+            Nothing
+              <$ scrollConfigured
+                bareScroll
+                (padXY 4 2 . tight . gap 10 . fillW)
+                (sequence_ (intercalate [separator] (map ((: []) . diagnosticTip hoverSize) ds)))
+          Nothing -> pure Nothing
+  for_ (join clicked) (openMarkdownLink ref)
   when (respClicked resp || (isJust (appHover a) && isNothing shown)) (modifyApp ref (\a' -> a' {appHover = Nothing}))
+
+-- | Parse a @file:\/\/@ Markdown link targeting a local editable file (with an
+-- optional 1-based line fragment such as @#L42@ or @#42@), returning the file
+-- path and 0-based line index. Browser-rendered documents (HTML, PDF, images)
+-- return 'Nothing' so they open via the system URL handler instead.
+parseLocalFileLink :: Text -> Maybe (FilePath, Maybe Int)
+parseLocalFileLink url = do
+  let (beforeFrag, fragWithHash) = T.breakOn "#" url
+      baseUri = T.takeWhile (/= '?') beforeFrag
+  path <- uriPath baseUri
+  when (map toLower (takeExtension path) `elem` externalFileExts) Nothing
+  let frag = T.drop 1 fragWithHash
+      digits = T.takeWhile isDigit (fromMaybe frag (T.stripPrefix "L" frag <|> T.stripPrefix "l" frag))
+      mLine = case readMaybe (T.unpack digits) of
+        Just n | n > 0 -> Just (n - 1)
+        _ -> Nothing
+  pure (path, mLine)
+  where
+    externalFileExts = [".html", ".htm", ".xhtml", ".svg", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"]
+
+-- | Open a clicked Markdown link: existing local source files open inside ned
+-- (jumping to the target line if present); web URLs and HTML docs open with the
+-- platform handler.
+openMarkdownLink :: IORef App -> Text -> NanoUI ()
+openMarkdownLink ref url = case parseLocalFileLink url of
+  Just (path, mLine) -> do
+    exists <- liftIO (doesFileExist path)
+    if exists
+      then do
+        a0 <- readApp ref
+        a1 <- liftIO (openPath InNewTab mLine path a0)
+        liftIO (writeIORef ref a1 {appHover = Nothing})
+        requestFrame
+      else openExternal
+  Nothing -> openExternal
+  where
+    openExternal = do
+      opened <- liftIO (openUrl url)
+      setStatus ref (if opened then "Opened link" else "Could not open link")
 
 diagnosticTip :: Float -> Diagnostic -> NanoUI ()
 diagnosticTip size d =
@@ -326,9 +375,7 @@ markdownPreview ref key ed = do
         labelWith (fillW . fontMuted . fontSize sz) "Write Markdown in the editor to see it here."
       else do
         clicked <- scrollWith (grow . fillW . padXY 20 14) (markdownConfigured blocks cfg doc)
-        for_ clicked $ \url -> do
-          opened <- liftIO (openUrl url)
-          setStatus ref (if opened then "Opened link" else "Could not open link")
+        for_ clicked (openMarkdownLink ref)
 
 cachedMarkdown :: IORef App -> Int -> Int -> Text -> NanoUI (Text, MarkdownDoc)
 cachedMarkdown ref key version source = do

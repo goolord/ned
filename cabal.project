@@ -10,7 +10,7 @@ packages: ned-fzf
 source-repository-package
   type: git
   location: git@github.com:goolord/nano-ui.git
-  tag: 3d031ba36d6f4b361a35390b3b7882431b2d8835
+  tag: c2601e310868669bc55566fad0d445dc97d5ecc0
   subdir:
     packages/nano-ui
     packages/nano-ui-emit

@@ -6,6 +6,10 @@ module Ned.Widget
   , thumbGrab
   , thumbScroll
   , followRow
+  , SmoothAxis (..)
+  , stillAxis
+  , smoothScrollTime
+  , stepSmoothAxis
 
     -- * Lines and rows
   , lineHeight
@@ -90,6 +94,56 @@ followRow row view y
   | otherwise = y
   where
     r = fromIntegral row
+
+-- | Critically-damped spring state for one smooth-scrolling axis (in content units:
+-- lines/rows for vertical scroll, logical pixels for horizontal scroll).
+data SmoothAxis = SmoothAxis
+  { saTarget :: !Double
+  , saVel :: !Double
+  , saMoving :: !Bool
+  }
+  deriving (Eq, Show)
+
+stillAxis :: Double -> SmoothAxis
+stillAxis pos = SmoothAxis pos 0 False
+
+-- | Settling time (seconds) for unphased trackpad smooth scrolling.
+smoothScrollTime :: Double
+smoothScrollTime = 0.12
+
+-- | Advance a critically-damped spring toward @saTarget@ over @dt@ seconds,
+-- clamped to @[0, hi]@ with settling tolerances @posEps@ (units) and @velEps@ (units/s).
+-- Lands immediately when @dt <= 0@, @smooth <= 0@, non-finite, or idle.
+stepSmoothAxis :: Double -> Double -> Double -> Double -> Double -> Double -> SmoothAxis -> (Double, SmoothAxis)
+stepSmoothAxis dt smooth hi posEps velEps pos0 ax
+  | not (saMoving ax) =
+      let p = clamp 0 hi pos0
+       in (p, SmoothAxis p 0 False)
+  | not (dt > 0) || isInfinite dt || not (smooth > 0) || isInfinite smooth =
+      let t = clamp 0 hi (saTarget ax)
+       in (t, SmoothAxis t 0 False)
+  | otherwise =
+      let t = clamp 0 hi (saTarget ax)
+          omega = 4.74386 / smooth
+          wt = omega * dt
+       in if wt > 40
+            then (t, SmoothAxis t 0 False)
+            else
+              let e = exp (negate wt)
+                  d = pos0 - t
+                  v = saVel ax
+                  b = v + omega * d
+                  d' = e * (d + b * dt)
+                  v0 = e * (v - omega * b * dt)
+                  p0 = t + d'
+                  (p1, v1)
+                    | hi <= 0 = (0, 0)
+                    | p0 < 0 = (0, max 0 v0)
+                    | p0 > hi = (hi, min 0 v0)
+                    | otherwise = (p0, v0)
+               in if abs (p1 - t) <= posEps && abs v1 <= velEps
+                    then (t, SmoothAxis t 0 False)
+                    else (p1, SmoothAxis t v1 True)
 
 --------------------------------------------------------------------------------
 -- Lines and rows

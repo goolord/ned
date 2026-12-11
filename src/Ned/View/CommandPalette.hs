@@ -4,7 +4,7 @@ module Ned.View.CommandPalette
   ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (forM, unless)
+import Control.Monad (forM, unless, when)
 import Data.ByteString (ByteString)
 import Data.Foldable (asum)
 import Data.IORef (IORef)
@@ -37,13 +37,14 @@ commandPaletteOverlay ref app openState = do
   (closeResp, result) <-
     styled modalSurface $
       modalPanelWith' (fixedWH width height . gap 0 . padAll 1) (constVar (isJust openState)) $
-        maybe (pure (Nothing, Nothing)) (paletteBody size promptH rowH pageSize commands) openState
-  let (kept, chosen) = fromMaybe (Nothing, Nothing) result
+        maybe (pure (Nothing, Nothing, Nothing)) (paletteBody size promptH rowH commands) openState
+  let (kept, chosen, mSid) = fromMaybe (Nothing, Nothing, Nothing) result
       next = if respClicked closeResp || isNothing kept || isJust chosen then Nothing else kept
+  when (isNothing next) $ mapM_ (\sid -> scrollTo sid (V2 0 0) ScrollInstant) mSid
   pure (next, chosen)
 
-paletteBody :: Float -> Float -> Float -> Int -> [PaletteCommand] -> PaletteState -> NanoUI (Maybe PaletteState, Maybe PaletteCommand)
-paletteBody size promptH rowH pageSize commands state = do
+paletteBody :: Float -> Float -> Float -> [PaletteCommand] -> PaletteState -> NanoUI (Maybe PaletteState, Maybe PaletteCommand, Maybe WidgetId)
+paletteBody size promptH rowH commands state = do
   let inputConfig =
         defaultTextInputConfig
           { ticPlaceholder = "Run a command\x2026"
@@ -58,20 +59,25 @@ paletteBody size promptH rowH pageSize commands state = do
     let moved = foldInputKeys (\n key -> n + case key of KeyUp -> -1; KeyDown -> 1; _ -> 0) 0 (inputKeys inp)
         ranked = rankCommands query commands
         count = length ranked
-        cursor0 = if query /= paletteQuery state then 0 else paletteCursor state
+        queryChanged = query /= paletteQuery state
+        cursor0 = if queryChanged then 0 else paletteCursor state
         cursor = clamp 0 (max 0 (count - 1)) (cursor0 + moved)
-        pageStart = clamp 0 (max 0 (count - pageSize)) (cursor - pageSize `div` 2)
-        visible = zip [pageStart ..] (take pageSize (drop pageStart ranked))
         nextState = state {paletteQuery = query, paletteCursor = cursor}
+        scrollSurface = styled (\t -> popupStyle (borderWidth 0 . cornerRadius 0 . background (themeWindow t)) (windowStyle (borderWidth 0) t))
     closed <- takeEscape
+    sid <- currentId
+    setScrollStep sid ((rowH + 2) * 3)
+    when queryChanged (scrollTo sid (V2 0 0) ScrollInstant)
+    when (moved /= 0) $
+      scrollRectIntoView sid (Rect 0 (fromIntegral cursor * (rowH + 2)) 1 rowH) ScrollNearest ScrollInstant
     clickResults <-
-      columnWith (fillW . grow . gap 2 . padAll 6) $
+      scrollSurface . scrollWith (fillW . grow . gap 2 . padAll 6) $
         if null ranked
           then do
             labelWith (tight . fillW . padXY 8 10 . fontMuted) (if T.null query then "No commands available." else "No matching commands.")
             pure []
           else
-            forM visible $ \(index, cmd) -> withKey index $ do
+            forM (zip [0 :: Int ..] ranked) $ \(index, cmd) -> withKey index $ do
               let selected = index == cursor
                   shortcutTxt = paletteCommandShortcut cmd
               (_, response) <-
@@ -90,8 +96,8 @@ paletteBody size promptH rowH pageSize commands state = do
       labelWith (tight . fontMuted . fontSizeScale 0.8) "\x2191/\x2193 select   \x00B7   Enter run   \x00B7   Esc close"
     pure $
       if closed || isJust clicked || isJust submitted
-        then (Nothing, submitted <|> clicked)
-        else (Just nextState, Nothing)
+        then (Nothing, submitted <|> clicked, Just sid)
+        else (Just nextState, Nothing, Just sid)
 
 keycap :: Text -> NanoUI ()
 keycap txt = do

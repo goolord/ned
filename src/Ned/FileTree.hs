@@ -90,15 +90,47 @@ treeFrame vim wantFocus rect lineH ft0 = do
         | otherwise = named
 
       V2 _ wheelY = if inside then inputScroll inp else V2 0 0
-      scrolled = ftScroll ftKeys + realToFrac wheelY * 3
+      scrollSmooth =
+        wheelScrollBehavior ScrollSmoothTrackpad (inputScrollSource inp) (inputScrollPhase inp) == ScrollSmooth
+      deltaY = realToFrac wheelY * 3 :: Double
+      directThumb = ftDrag ftKeys /= DragNone
       rows1 = ftRows ftKeys
       count1 = sizeofSmallArray rows1
       sel1 = selectedRow ftKeys
-      follow y = if ftReveal ftKeys && sel1 >= 0 then followRow sel1 viewRows y else y
-      scroll1 = clamp 0 (maxScroll count1 viewRows) (follow scrolled)
+      maxY = maxScroll count1 viewRows
+      revealing = ftReveal ftKeys && sel1 >= 0
+      curY = ftScroll ftKeys
+      (posIn, smoothIn)
+        | directThumb =
+            let p = clamp 0 maxY curY
+             in (p, stillAxis p)
+        | revealing =
+            let p = clamp 0 maxY (followRow sel1 viewRows (curY + deltaY))
+             in (p, stillAxis p)
+        | deltaY /= 0 && not scrollSmooth =
+            let p = clamp 0 maxY (curY + deltaY)
+             in (p, stillAxis p)
+        | deltaY /= 0 =
+            let ax0 = ftSmooth ftKeys
+                baseY = if saMoving ax0 then saTarget ax0 else curY
+                targetY = clamp 0 maxY (baseY + deltaY)
+             in if targetY /= curY
+                  then
+                    let jumpCap = max 12 (viewRows * 1.5)
+                        (pStart, vStart)
+                          | abs (targetY - curY) > jumpCap =
+                              (targetY - signum (targetY - curY) * jumpCap, 0)
+                          | otherwise = (curY, saVel ax0)
+                     in (pStart, SmoothAxis targetY vStart True)
+                  else (targetY, stillAxis targetY)
+        | otherwise = (curY, ftSmooth ftKeys)
+      dt = realToFrac (inputDeltaTime inp) :: Double
+      lineHD = realToFrac (max 1 lineH) :: Double
+      (scroll1, smooth1) = stepSmoothAxis dt smoothScrollTime maxY (0.25 / lineHD) (1.0 / lineHD) posIn smoothIn
       ft1 =
         ftKeys
           { ftScroll = scroll1
+          , ftSmooth = smooth1
           , ftReveal = ftReveal ftKeys && sel1 < 0 && not (null (ftPending ftKeys))
           , ftPressed = pressedNow
           }

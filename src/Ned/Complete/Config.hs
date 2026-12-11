@@ -109,7 +109,7 @@ configFields =
       "Double"
       "16.0"
       "Double · 16.0"
-      "Takes effect on restart."
+      "Applies live on save."
       "UI font size (menus, tabs, bars, file tree) in points (`6.0`–`48.0`)."
   , ConfigField
       "bufferFontSize"
@@ -137,7 +137,7 @@ configFields =
       "Optional Text"
       "None Text"
       "Optional Text · mono"
-      "Takes effect on restart."
+      "Applies live on save."
       "Monospace buffer and picker font family (e.g. `Some \"Consolas\"`) or path to a `.ttf`/`.otf` file. `None Text` uses the default."
   , ConfigField
       "windowWidth"

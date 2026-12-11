@@ -20,6 +20,7 @@ import Ned.Complete (Completion)
 import Ned.Editor.Vim (Vim)
 import Ned.Highlight (Lang, LexState, Span, TokenKind)
 import Ned.Text (clamp)
+import Ned.Widget (SmoothAxis, stillAxis)
 
 -- | Pre-split non-whitespace token run on a cached source line.
 data CodeRun = CodeRun
@@ -57,6 +58,8 @@ data Editor = Editor
   , edLang :: !Lang
   , edScrollY :: !Double          -- ^ Top line index (fractional for smooth scrolling).
   , edScrollX :: !Float           -- ^ Horizontal scroll offset in pixels.
+  , edSmoothY :: !SmoothAxis      -- ^ Smooth vertical scroll spring state (in lines).
+  , edSmoothX :: !SmoothAxis      -- ^ Smooth horizontal scroll spring state (in logical pixels).
   , edFontSize :: !Float
   , edDrag :: !Drag
   , edBlinkEpoch :: !Double       -- ^ Timestamp of last caret activity for blink phase reset.
@@ -83,6 +86,8 @@ newEditor lang buf =
     , edLang = lang
     , edScrollY = 0
     , edScrollX = 0
+    , edSmoothY = stillAxis 0
+    , edSmoothX = stillAxis 0
     , edFontSize = defaultFontSize
     , edDrag = DragNone
     , edBlinkEpoch = 0

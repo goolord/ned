@@ -53,6 +53,7 @@ import Ned.Highlight
 import qualified Ned.Lsp as Lsp
 import Ned.Picker (Item (..), Source (..), fileSource, grepSource, relative)
 import Ned.Picker.Grep (grepHit)
+import Ned.Widget (SmoothAxis (..), smoothScrollTime, stepSmoothAxis, stillAxis)
 import Ned.Theme (languageTint, vimModeColor)
 import Ned.View (appView, parseLocalFileLink)
 import Ned.View.Code (Grid (..), codeOps)
@@ -992,6 +993,18 @@ runTests = do
   check "clicking hover link jumps to #L3 line" (2, 0) (B.cursorPosition (edBuffer (appEditor hoverAfter)))
   check "clicking hover local link closes hover popup" True (isNothing (appHover hoverAfter))
   removeFile hoverTarget
+
+  -- Physical smooth scrolling ------------------------------------------------
+  let stepN n = go n
+        where
+          go 0 p a = (p, a)
+          go k p a = let (p', a') = stepSmoothAxis (1 / 60) smoothScrollTime 100 0.015 0.06 p a in go (k - 1) p' a'
+      (p1, a1) = stepSmoothAxis (1 / 60) smoothScrollTime 100 0.015 0.06 0 (SmoothAxis 6 0 True)
+      (pEnd, aEnd) = stepN (40 :: Int) p1 a1
+      (pZeroDt, aZeroDt) = stepSmoothAxis 0 smoothScrollTime 100 0.015 0.06 0 (SmoothAxis 6 0 True)
+  check "smooth axis advances partially on first frame" True (p1 > 0 && p1 < 6 && saMoving a1 && saVel a1 > 0)
+  check "smooth axis settles to exact target and stops animating" (6, stillAxis 6) (pEnd, aEnd)
+  check "smooth axis lands immediately when dt <= 0" (6, stillAxis 6) (pZeroDt, aZeroDt)
 
   n <- readIORef failures
   if n == 0

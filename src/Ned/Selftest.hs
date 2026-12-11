@@ -22,17 +22,19 @@ import NanoUI.Testing (cursorKindIs, needsRedraw, newPixelContext, uiCursorKind)
 import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Widgets.PaneGrid (GridAxis (..), GridNode (..))
 import Ned.App
+import Ned.App.Commands (takeReading)
 import Ned.App.State (Bar (..), Doc (..), Tip (..), WindowLayout (..), activeDoc, appDocs, closeDoc, docName, everyEditor, hoverAt, openDirectoryPath, paneDocs, selectDoc)
 import Ned.App.Workspace (WorkspaceState (..))
 import qualified Ned.Buffer as B
 import Ned.Complete (Candidate (..), Completion (..))
-import Ned.Config (Config (..), FileSettings (..), Project (..), defaultConfig)
+import Ned.Config (Config (..), FileSettings (..), Font (..), Project (..), defaultConfig)
 import Ned.Editor (Editor (..), cellWidth, defaultFontSize)
 import Ned.Editor.Vim (Mode (..), Vim (..), newVim)
 import qualified Ned.FileTree as FT
 import Ned.Lsp (Diagnostic (..))
 import qualified Ned.Picker as P
 import Ned.View (appView)
+import Ned.Widget (SmoothAxis (..))
 import System.Directory (createDirectoryIfMissing, doesFileExist, findExecutable, listDirectory, makeAbsolute, removeFile)
 import System.Exit (exitFailure)
 import System.FilePath (equalFilePath, takeDirectory, takeFileName, (</>))
@@ -937,4 +939,63 @@ selftestIn dir mfile say = do
           say (printf "100 resized frames, %s: %.1f ms (%.2f ms a frame)" (name :: String) ((t1 - t0) * 1000) ((t1 - t0) * 10))
     resizeRun "editor" (appView ref)
     resizeRun "one label" (label "resize")
+
+    -- Trackpad-only smooth editor scrolling with non-zero dt -----------------
+    let longDoc = T.unlines ["smooth line " <> T.pack (show i) | i <- [1 .. 150 :: Int]]
+        resetScrollDoc =
+          modApp (\a -> a {appEditor = (appEditor a) {edBuffer = B.fromText longDoc, edScrollY = 0, edSmoothY = SmoothAxis 0 0 False}}) >> idle
+        dtBase = base {inputDeltaTime = 1 / 60, inputMousePos = V2 400 400}
+        scrollFrame src phase s =
+          void (sdlDrawFrame ctx (appView ref) env dtBase {inputScroll = s, inputScrollSource = src, inputScrollPhase = phase} False)
+    -- Mouse wheel always scrolls instantly without starting a spring glide.
+    resetScrollDoc
+    scrollFrame ScrollMouse ScrollPhaseNone (V2 0 2)
+    edMouse <- appEditor <$> getApp
+    assert (not (saMoving (edSmoothY edMouse)) && abs (edScrollY edMouse - 6) < 0.01)
+      ("mouse wheel notch should scroll instantly to 6, got " <> show (edScrollY edMouse, edSmoothY edMouse))
+    -- Unphased trackpad scrolls smoothly and settles to exact target.
+    resetScrollDoc
+    scrollFrame ScrollTrackpad ScrollPhaseNone (V2 0 2)
+    edMid <- appEditor <$> getApp
+    assert (edScrollY edMid > 0 && edScrollY edMid < 6 && saMoving (edSmoothY edMid))
+      ("unphased trackpad expected partial glide, got " <> show (edScrollY edMid, edSmoothY edMid))
+    forM_ [1 :: Int .. 45] (\_ -> scrollFrame ScrollMouse ScrollPhaseNone (V2 0 0))
+    edSettled <- appEditor <$> getApp
+    assert (not (saMoving (edSmoothY edSettled)) && abs (edScrollY edSettled - 6) < 0.01)
+      ("trackpad smooth scroll did not settle to 6: " <> show (edScrollY edSettled, edSmoothY edSettled))
+    -- Platform-phased trackpad (e.g. macOS native momentum) applies 1:1 directly.
+    scrollFrame ScrollTrackpad ScrollPhaseMomentum (V2 0 0.25)
+    edPhased <- appEditor <$> getApp
+    assert (not (saMoving (edSmoothY edPhased)) && abs (edScrollY edPhased - 6.75) < 0.01)
+      ("phased trackpad delta did not apply directly: " <> show (edScrollY edPhased, edSmoothY edPhased))
+    -- Mouse wheel mid-glide cancels trackpad glide immediately.
+    resetScrollDoc
+    scrollFrame ScrollTrackpad ScrollPhaseNone (V2 0 2)
+    edMid2 <- appEditor <$> getApp
+    assert (saMoving (edSmoothY edMid2)) "expected active trackpad glide before mouse cancel"
+    scrollFrame ScrollMouse ScrollPhaseNone (V2 0 1)
+    edCanceled <- appEditor <$> getApp
+    assert (not (saMoving (edSmoothY edCanceled)) && abs (edScrollY edCanceled - (edScrollY edMid2 + 3)) < 0.01)
+      ("mouse wheel mid-glide did not cancel immediately: " <> show (edScrollY edMid2, edScrollY edCanceled, edSmoothY edCanceled))
+    -- Keyboard page jump is instant and cancels any active trackpad glide.
+    resetScrollDoc
+    scrollFrame ScrollTrackpad ScrollPhaseNone (V2 0 2)
+    void (sdlDrawFrame ctx (appView ref) env dtBase {inputKeys = inputKeysFromList [KeyPageDown]} False)
+    edKeyJump <- appEditor <$> getApp
+    assert (not (saMoving (edSmoothY edKeyJump)))
+      ("keyboard jump left smooth scroll moving: " <> show (edScrollY edKeyJump, edSmoothY edKeyJump))
+
+    -- Live reload of uiFontSize and bufferFont (no restart needed) -----------
+    cfgNow <- appConfig <$> getApp
+    let liveCfg = cfgNow {cfgUiFontSize = 20, cfgBufferFont = Just (FontFamily "Inter")}
+    void (sdlDrawFrame ctx (takeReading ref (Right (liveCfg, Nothing)) >> appView ref) env base False)
+    appStatus <$> getApp >>= assertEq "live font reload status has no restart warning" "Settings reloaded"
+    (ctxLive, inpLive) <- syncDisplay ctx env base
+    assert (abs (ctxFontSize ctxLive - 20) < 0.01) ("live uiFontSize reload left ctxFontSize at " <> show (ctxFontSize ctxLive))
+    void (sdlDrawFrame ctxLive (appView ref) env inpLive True)
+    void (sdlDrawFrame ctxLive (takeReading ref (Right (cfgNow, Nothing)) >> appView ref) env base False)
+    (ctxRestored, inpRestored) <- syncDisplay ctxLive env base
+    assert (abs (ctxFontSize ctxRestored - cfgUiFontSize cfgNow) < 0.01) ("restoring uiFontSize left ctxFontSize at " <> show (ctxFontSize ctxRestored))
+    void (sdlDrawFrame ctxRestored (appView ref) env inpRestored True)
+
     say "ned selftest: ok"

@@ -454,16 +454,22 @@ takeReading ref = \case
             , edShowWhitespace = follow cfgShowIndentation (edShowWhitespace ed)
             , edVim = if changed cfgVimKeys then (if cfgVimKeys new then Just V.newVim else Nothing) else edVim ed
             }
-        later = [name | (name, True) <- [("uiFontSize", changed cfgUiFontSize), ("bufferFont", changed cfgBufferFont)]]
         status
           | Just _ <- problem = "Some reloaded settings were not used; see the terminal"
-          | null later = "Settings reloaded"
-          | otherwise = "Settings reloaded; " <> T.intercalate " and " later <> " take effect on restart"
+          | otherwise = "Settings reloaded"
     when (changed cfgScale) (setSdlUiScale (cfgScale new))
     when (changed cfgUiFont) (setSdlUiFont (fontFor (sdlAppFont defaultSdlOptions) (cfgUiFont new)))
+    when (changed cfgBufferFont) (setSdlMonoFont (fontFor (sdlAppMonoFont defaultSdlOptions) (cfgBufferFont new)))
+    when (changed cfgUiFontSize) (setSdlUiFontSize (cfgUiFontSize new))
     modifyApp ref $ \a ->
       let shown = follow cfgShowFileTree (appTreeShown a)
-       in everyEditor editor a {appConfig = new, appTreeShown = shown, appTreeFocus = appTreeFocus a && shown, appStatus = status}
+       in everyEditor editor
+            a
+              { appConfig = new
+              , appTreeShown = shown
+              , appTreeFocus = appTreeFocus a && shown
+              , appStatus = status
+              }
     requestFrame
 
 fontFor :: NanoUIFont -> Maybe Font -> NanoUIFont

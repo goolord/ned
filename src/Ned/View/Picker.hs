@@ -190,6 +190,7 @@ rowsPane size fm cellW rowsW pk0 = do
         contentKeyOf
           [ keyPart (pkQuery pk1), keyPart (pkTaken pk1), keyPart count, keyPart cursor, keyPart hovered
           , keyPart (pkNameCells pk2), keyPart first, keyPart last', keyPart (rsMaxW scene), keyPart size
+          , keyPart cellW, keyPart lineH
           ]
       above = fromIntegral first * lineH
       inView = fromIntegral (max 0 (last' - first + 1)) * lineH
@@ -386,7 +387,7 @@ previewBody size fm cellW pk0
             defaultCustomWidgetSpec
               { widgetLayout = fixedWH contentW contentH
               , widgetDraw = \_ r -> drawCode scene r
-              , widgetContent = contentKeyOf [keyPart (pvVersion pv), keyPart (csScrollX scene), keyPart viewW, keyPart size]
+              , widgetContent = contentKeyOf [keyPart (pvVersion pv), keyPart (csScrollX scene), keyPart viewW, keyPart size, keyPart cellW, keyPart lineH]
               , widgetCursor = Just (\_ _ _ -> UiCursorDefault)
               , widgetDamageSlop = 0
               }

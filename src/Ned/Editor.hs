@@ -132,11 +132,13 @@ editorFrame focused contextual others rect cellW fm ed0 = do
       autoScrolling = selecting && (localY < 0 || localY > rectH rect)
 
       V2 wheelX wheelY = if inside then inputScroll inp else V2 0 0
+      scrollSmooth =
+        wheelScrollBehavior ScrollSmoothTrackpad (inputScrollSource inp) (inputScrollPhase inp) == ScrollSmooth
       shift = modShift (inputModifiers inp)
-      scrollY2 = scrollY1 + realToFrac (if shift then 0 else wheelY) * 3
-      scrollX2 = case drag1 of
-        DragThumbX grab -> realToFrac (thumbScroll hbar grab localX)
-        _ -> edScrollX ed0 + (wheelX + (if shift then wheelY else 0)) * 3 * gCellW g
+      deltaY = realToFrac (if shift then 0 else wheelY) * 3 :: Double
+      deltaX = realToFrac ((wheelX + (if shift then wheelY else 0)) * 3 * gCellW g) :: Double
+      directY = autoScrolling || case drag1 of DragThumb _ -> True; _ -> False
+      directX = case drag1 of DragThumbX _ -> True; _ -> False
 
       caretAt = fromMaybe (B.bufCursor buf2) block
       caretMoved =
@@ -144,21 +146,86 @@ editorFrame focused contextual others rect cellW fm ed0 = do
           || B.bufVersion buf2 /= B.bufVersion buf0
           || block /= (edVim ed0 >>= (`vimBlock` buf0))
           || edReveal ed0
+      firstFrame = fst (edLexCache ed0) < 0
       cLine = B.lineOf buf2 caretAt
       cCell = B.colToVisual buf2 cLine (caretAt - B.lineStart buf2 cLine)
       viewL = viewLinesOf g rowRect
+      maxY = maxScrollY g rowRect buf2
+      maxX = realToFrac (maxScrollX g rowRect buf2) :: Double
+      caretPx = realToFrac (fromIntegral cCell * gCellW g) :: Double
+      tw = realToFrac (textWidth g rowRect) :: Double
+      cellWD = realToFrac (gCellW g) :: Double
       followY y
         | not caretMoved || autoScrolling || isLines = y
         | otherwise = followRow cLine viewL y
-      caretPx = fromIntegral cCell * gCellW g
-      tw = textWidth g rowRect
       followX x
         | not caretMoved || isLines = x
-        | caretPx < x = max 0 (caretPx - 4 * gCellW g)
-        | caretPx > x + tw - 2 * gCellW g = caretPx - tw + 6 * gCellW g
+        | caretPx < x = max 0 (caretPx - 4 * cellWD)
+        | caretPx > x + tw - 2 * cellWD = caretPx - tw + 6 * cellWD
         | otherwise = x
-      scrollY3 = clamp 0 (maxScrollY g rowRect buf2) (followY scrollY2)
-      scrollX3 = clamp 0 (maxScrollX g rowRect buf2) (followX scrollX2)
+
+      -- Vertical scroll: critically-damped spring only for unphased trackpad streams;
+      -- instant for mouse wheels, platform-phased trackpads, caret/keyboard jumps,
+      -- thumb drags, auto-scroll, and opening frame.
+      (posYIn, smoothYIn)
+        | directY =
+            let p = clamp 0 maxY scrollY1
+             in (p, stillAxis p)
+        | firstFrame || caretMoved =
+            let p = clamp 0 maxY (followY (scrollY1 + deltaY))
+             in (p, stillAxis p)
+        | deltaY /= 0 && not scrollSmooth =
+            let p = clamp 0 maxY (scrollY1 + deltaY)
+             in (p, stillAxis p)
+        | deltaY /= 0 =
+            let ax0 = edSmoothY ed0
+                baseY = if saMoving ax0 then saTarget ax0 else scrollY1
+                targetY = clamp 0 maxY (baseY + deltaY)
+             in if targetY /= scrollY1
+                  then
+                    let jumpCapY = max 12 (viewL * 1.5)
+                        (pStart, vStart)
+                          | abs (targetY - scrollY1) > jumpCapY =
+                              (targetY - signum (targetY - scrollY1) * jumpCapY, 0)
+                          | otherwise = (scrollY1, saVel ax0)
+                     in (pStart, SmoothAxis targetY vStart True)
+                  else (targetY, stillAxis targetY)
+        | otherwise = (scrollY1, edSmoothY ed0)
+
+      -- Horizontal scroll: critically-damped spring only for unphased trackpad streams;
+      -- instant for mouse wheels, platform-phased trackpads, caret/keyboard jumps,
+      -- thumb drags, and opening frame.
+      curX = realToFrac (edScrollX ed0) :: Double
+      (posXIn, smoothXIn)
+        | DragThumbX grab <- drag1 =
+            let p = clamp 0 maxX (thumbScroll hbar grab localX)
+             in (p, stillAxis p)
+        | firstFrame || caretMoved =
+            let p = clamp 0 maxX (followX (curX + deltaX))
+             in (p, stillAxis p)
+        | deltaX /= 0 && not scrollSmooth =
+            let p = clamp 0 maxX (curX + deltaX)
+             in (p, stillAxis p)
+        | deltaX /= 0 =
+            let ax0 = edSmoothX ed0
+                baseX = if saMoving ax0 then saTarget ax0 else curX
+                targetX = clamp 0 maxX (baseX + deltaX)
+             in if targetX /= curX
+                  then
+                    let jumpCapX = max 200 (tw * 1.5)
+                        (pStart, vStart)
+                          | abs (targetX - curX) > jumpCapX =
+                              (targetX - signum (targetX - curX) * jumpCapX, 0)
+                          | otherwise = (curX, saVel ax0)
+                     in (pStart, SmoothAxis targetX vStart True)
+                  else (targetX, stillAxis targetX)
+        | otherwise = (curX, edSmoothX ed0)
+
+      dt = realToFrac (inputDeltaTime inp) :: Double
+      lineHD = realToFrac (max 1 (gLineH g)) :: Double
+      (scrollY3, smoothY3) = stepSmoothAxis dt smoothScrollTime maxY (0.25 / lineHD) (1.0 / lineHD) posYIn smoothYIn
+      (scrollX3D, smoothX3) = stepSmoothAxis dt smoothScrollTime maxX 0.25 1.0 posXIn smoothXIn
+      scrollX3 = if directX then realToFrac posXIn else realToFrac scrollX3D
 
   when autoScrolling (wakeAfter 0.03)
 
@@ -178,6 +245,8 @@ editorFrame focused contextual others rect cellW fm ed0 = do
             , edCompletion = menu2
             , edScrollY = scrollY3
             , edScrollX = scrollX3
+            , edSmoothY = smoothY3
+            , edSmoothX = smoothX3
             , edDrag = drag1
             , edBlinkEpoch = epoch
             , edLexCache = lexCache

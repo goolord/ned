@@ -8,7 +8,7 @@ import Control.Monad (forM, guard, unless, when)
 import Data.ByteString (ByteString)
 import Data.Foldable (asum, for_)
 import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import NanoUI
@@ -37,12 +37,14 @@ workspaceOverlay openState = do
   (closeResp, result) <-
     styled modalSurface $
       modalPanelWith' (fixedWH width height . gap 0 . padAll 1) (constVar (isJust openState)) $
-        maybe (pure (Nothing, Nothing)) (workspaceBody size promptH rowH maxPageSize) openState
-  let (kept, action) = fromMaybe (Nothing, Nothing) result
-  pure (if respClicked closeResp then Nothing else kept, action)
+        maybe (pure (Nothing, Nothing, Nothing)) (workspaceBody size promptH rowH) openState
+  let (kept, action, mSid) = fromMaybe (Nothing, Nothing, Nothing) result
+      next = if respClicked closeResp then Nothing else kept
+  when (isNothing next) $ mapM_ (\sid -> scrollTo sid (V2 0 0) ScrollInstant) mSid
+  pure (next, action)
 
-workspaceBody :: Float -> Float -> Float -> Int -> WorkspaceState -> NanoUI (Maybe WorkspaceState, Maybe WorkspaceAction)
-workspaceBody size promptH rowH pageSize state = do
+workspaceBody :: Float -> Float -> Float -> WorkspaceState -> NanoUI (Maybe WorkspaceState, Maybe WorkspaceAction, Maybe WidgetId)
+workspaceBody size promptH rowH state = do
   theme <- uiTheme
   cleared <- liftIO (newIORef False)
   let headerSurface t = panelStyle (background (themeWindow t) . borderWidth 0 . cornerRadius 0) t
@@ -95,20 +97,16 @@ workspaceBody size promptH rowH pageSize state = do
           | T.null (T.strip query) = defaultWorkspaceCursor ranked
           | otherwise = 0
         cursor = clamp 0 (max 0 (count - 1)) (cursor0 + moved)
-        wheel = round (v2Y (inputScroll inp)) :: Int
-        scroll0 =
-          if queryChanged
-            then 0
-            else clamp 0 (max 0 (count - pageSize)) (wsScroll state + wheel)
-        scrollAt =
-          if moved /= 0 || queryChanged
-            then clamp (cursor - pageSize + 1) cursor scroll0
-            else scroll0
-        visible = zip [scrollAt ..] (take pageSize (drop scrollAt ranked))
-        nextState = state {wsQuery = query, wsCursor = cursor, wsScroll = scrollAt}
+        nextState = state {wsQuery = query, wsCursor = cursor, wsScroll = 0}
+        scrollSurface = styled (\t -> popupStyle (borderWidth 0 . cornerRadius 0 . background (themeWindow t)) (windowStyle (borderWidth 0) t))
     closed <- takeEscape
+    sid <- currentId
+    setScrollStep sid ((rowH + 2) * 2)
+    when queryChanged (scrollTo sid (V2 0 0) ScrollInstant)
+    when (moved /= 0) $
+      scrollRectIntoView sid (Rect 0 (fromIntegral cursor * (rowH + 2)) 1 rowH) ScrollNearest ScrollInstant
     rowActions <-
-      columnWith (fillW . grow . gap 2 . padAll 6) $
+      scrollSurface . scrollWith (fillW . grow . gap 2 . padAll 6) $
         if null ranked
           then do
             let emptyMsg
@@ -116,7 +114,7 @@ workspaceBody size promptH rowH pageSize state = do
                   | otherwise = "No matching workspaces."
             labelWith (tight . fillW . padXY 10 12 . fontMuted) emptyMsg
             pure []
-          else forM visible $ \(idx, entry) -> workspaceRow theme rowH (idx == cursor) entry
+          else forM (zip [0 :: Int ..] ranked) $ \(idx, entry) -> workspaceRow theme rowH (idx == cursor) entry
     let chosenAction =
           (WorkspaceBrowse <$ guard (browseClicked || K.shortcutIn chordOpenDir inp))
             <|> (guard (respSubmitted inputResp) >> WorkspaceOpen . wsPath <$> listToMaybe (drop cursor ranked))
@@ -131,9 +129,9 @@ workspaceBody size promptH rowH pageSize state = do
       flex
       labelWith (tight . fontMuted . fontSizeScale 0.8) ("\x2191/\x2193 select   \x00B7   Enter open   \x00B7   " <> K.shortcutLabel chordOpenDir <> " browse   \x00B7   Esc close")
     pure $ case chosenAction of
-      Just (WorkspaceRemove p) -> (Just (removeWorkspaceEntry p nextState), Just (WorkspaceRemove p))
-      Just act -> (Nothing, Just act)
-      Nothing -> (if closed then Nothing else Just nextState, Nothing)
+      Just (WorkspaceRemove p) -> (Just (removeWorkspaceEntry p nextState), Just (WorkspaceRemove p), Just sid)
+      Just act -> (Nothing, Just act, Just sid)
+      Nothing -> (if closed then Nothing else Just nextState, Nothing, Just sid)
 
 workspaceRow :: Theme -> Float -> Bool -> WorkspaceEntry -> NanoUI (Maybe WorkspaceAction)
 workspaceRow theme rowH selected entry = withKey (T.pack (wsPath entry)) $ do

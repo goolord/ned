@@ -26,7 +26,7 @@ import Ned.Highlight
 import Ned.Text (cellOfCol, clamp, tabWidth)
 import Ned.Theme
 import Ned.View.Code
-import Ned.Widget (copyOpArray, freezeOpBuf, newOpBuf, pushOp, thumbSpan)
+import Ned.Widget (SmoothAxis (..), copyOpArray, freezeOpBuf, newOpBuf, pushOp, thumbSpan)
 
 -- | Render the editor as four custom widgets (so cursor shape updates per region),
 -- returning its response, updated state, and caret rectangle for popups/IME.
@@ -104,6 +104,7 @@ editorView rect textKey activePane wantFocus (matching, marks) diagnostics conte
     respRow <- rowWith (grow . gap 0 . padAll 0) $ do
       (respGutter, ()) <- customWidgetWithId widGutter (part PartGutter UiCursorDefault (fillH . fixedW (gGutterW g)))
       (respText, ()) <- customWidgetWithId wid (part PartText UiCursorText grow) {widgetFocusable = True, widgetKeys = KeysType}
+      when (saMoving (edSmoothY ed1) || saMoving (edSmoothX ed1)) (keepAnimating respText)
       _ <- customWidgetWithId widBar (part PartBar UiCursorDefault (fillH . fixedW scrollBarW))
       pure (respGutter <> respText)
     (respHBar, ()) <- customWidgetWithId widHBar (part PartHBar UiCursorDefault (fillW . fixedH scrollBarH))
@@ -207,6 +208,7 @@ diagnosticsKey = foldl' step 0
 editorSceneKey :: Part -> EditorScene -> Int
 editorSceneKey which sc =
   let buf = esBuffer sc
+      g = esGeometry sc
       (lexTag, lexInt, lexTxt) = case esLexStart sc of
         LexNormal -> (0 :: Int, 0 :: Int, T.empty)
         LexBlock d -> (1, d, T.empty)
@@ -218,6 +220,8 @@ editorSceneKey which sc =
           , keyPart (B.lineCount buf)
           , keyPart (esScrollY sc)
           , keyPart (esFontSize sc)
+          , keyPart (gCellW g)
+          , keyPart (gLineH g)
           , keyPart (fst (B.cursorPosition buf))
           , keyPart (B.hasSelection buf)
           , keyPart (esActivePane sc)
@@ -228,12 +232,13 @@ editorSceneKey which sc =
           , keyPart (B.lineCount buf)
           , keyPart (esScrollY sc)
           , keyPart (esFontSize sc)
+          , keyPart (gLineH g)
           , keyPart (esThumbHot sc)
           , keyPart (fst (B.cursorPosition buf))
           , keyPart (B.hasSelection buf)
           , keyPart (esActivePane sc)
           ]
-        PartHBar -> [keyPart (4 :: Int), keyPart (esScrollX sc), keyPart (esFontSize sc), keyPart (B.lineCount buf), keyPart (B.widestLine buf), keyPart (esThumbXHot sc)]
+        PartHBar -> [keyPart (4 :: Int), keyPart (esScrollX sc), keyPart (esFontSize sc), keyPart (gCellW g), keyPart (B.lineCount buf), keyPart (B.widestLine buf), keyPart (esThumbXHot sc)]
         PartText ->
           [ keyPart (3 :: Int)
           , keyPart (esKey sc)
@@ -244,6 +249,8 @@ editorSceneKey which sc =
           , keyPart (esScrollY sc)
           , keyPart (esScrollX sc)
           , keyPart (esFontSize sc)
+          , keyPart (gCellW g)
+          , keyPart (gLineH g)
           , keyPart (esCaretOn sc)
           , keyPart (esWhitespace sc)
           , keyPart (fromMaybe (-1) (esBlock sc))

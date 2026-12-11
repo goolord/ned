@@ -32,6 +32,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Ned.Theme (LangTint (..), langTintFor)
+import Ned.Widget (SmoothAxis, stillAxis)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (dropTrailingPathSeparator, equalFilePath, normalise, takeDirectory, takeFileName, (</>))
 
@@ -61,6 +62,7 @@ data FileTree = FileTree
     -- ^ Cached @(ftVersion, lineH, ellipsisW, asciiAdvances, nameWidths)@ for zero-alloc elision.
   , ftVersion :: !Int
   , ftScroll :: !Double
+  , ftSmooth :: !SmoothAxis
   , ftSelected :: !(Maybe FilePath)
   , ftReveal :: !Bool
   , ftDrag :: !Drag
@@ -84,6 +86,7 @@ newFileTree root =
     , ftRowMetrics = (-1, 0, 0, emptyPrimArray, emptyPrimArray)
     , ftVersion = 0
     , ftScroll = 0
+    , ftSmooth = stillAxis 0
     , ftSelected = Nothing
     , ftReveal = False
     , ftDrag = DragNone
@@ -145,7 +148,7 @@ setRoot :: FilePath -> FileTree -> FileTree
 setRoot dir = rebuild . rootedAt dir
 
 rootedAt :: FilePath -> FileTree -> FileTree
-rootedAt dir ft = ft {ftRoot = dir, ftPending = dir : ftPending ft, ftScroll = 0}
+rootedAt dir ft = ft {ftRoot = dir, ftPending = dir : ftPending ft, ftScroll = 0, ftSmooth = stillAxis 0}
 
 hasParentRoot :: FileTree -> Bool
 hasParentRoot ft = not (equalFilePath (takeDirectory (ftRoot ft)) (ftRoot ft))

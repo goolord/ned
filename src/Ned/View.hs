@@ -51,6 +51,7 @@ import Ned.View.Picker (pickerOverlay)
 import Ned.View.SplitGrid
 import Ned.View.Tree (fileTreePanel)
 import Ned.View.Workspace (workspaceOverlay)
+import Ned.Widget (smoothScrollTime)
 import System.Directory (doesFileExist)
 import System.FilePath (takeExtension)
 import Text.Printf (printf)
@@ -62,6 +63,13 @@ import Text.Read (readMaybe)
 
 appView :: IORef App -> NanoUI ()
 appView ref = do
+  tuning <- getScrollTuning
+  when (scrollSmoothMode tuning /= ScrollSmoothTrackpad || scrollSmoothTime tuning == 0) $
+    setScrollTuning
+      defaultScrollTuning
+        { scrollSmoothTime = realToFrac smoothScrollTime
+        , scrollSmoothMode = ScrollSmoothTrackpad
+        }
   runVimRequests ref
   takeAnswers ref
   syncServer ref

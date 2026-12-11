@@ -128,7 +128,7 @@ cabal run ned -- --default-config > ~/.config/ned/config.dhall
 
 ned remembers the window's size, whether it was maximized, and the file tree's width, visibility, and position relative to the buffers in `layout.json` in `~/.local/state/ned` (`%LOCALAPPDATA%\ned` on Windows), so `windowWidth`, `windowHeight`, and `showFileTree` only set the first run. Delete the file to start from them again. Recently opened workspaces are stored in `workspaces.json` in the same folder.
 
-Sizes are Doubles, so write `18.0`, not `18`. A field that is misspelled or has the wrong type is an error, and ned starts with the defaults. ned applies changes when you save the file, except `uiFontSize`, `bufferFont`, and the window size, which need a restart.
+Sizes are Doubles, so write `18.0`, not `18`. A field that is misspelled or has the wrong type is an error, and ned starts with the defaults. ned applies changes live when you save the file, except the initial window size, which is used on first launch.
 
 ### Language servers
 

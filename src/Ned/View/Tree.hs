@@ -75,7 +75,13 @@ treeRows rect vim wantFocus current ft0 = do
       ver1 = ftVersion ft1
       fmH = fmLineHeight fm
       (wVer, wH, cachedEllW, cachedAscii, cachedW) = ftRowMetrics ft1
-      cacheValid = wVer == ver1 && wH == fmH && sizeofPrimArray cachedW == sizeofSmallArray rows1 && sizeofPrimArray cachedAscii == 128
+      cacheValid =
+        wVer == ver1
+          && wH == fmH
+          && sizeofPrimArray cachedW == sizeofSmallArray rows1
+          && sizeofPrimArray cachedAscii == 128
+          && cachedEllW == lineWidth fm "\x2026"
+          && indexPrimArray cachedAscii (ord 'M') == lineWidth fm "M"
       (!ellW, !asciiAdv, !rowWidths)
         | cacheValid = (cachedEllW, cachedAscii, cachedW)
         | otherwise = measureRowMetrics fm rows1
@@ -109,6 +115,7 @@ treeRows rect vim wantFocus current ft0 = do
         , widgetDamageSlop = 0
         , widgetTrackPointer = True
         }
+  when (saMoving (ftSmooth ft2)) (keepAnimating resp)
   pure (resp, ft2, tfOpened tf, tfRequest tf)
 
 measureRowMetrics :: FontMetrics -> SmallArray Row -> (Float, PrimArray Float, PrimArray Float)
@@ -152,6 +159,8 @@ treeSceneKey sc =
   contentKeyOf
     [ keyPart (tsVersion sc)
     , keyPart (tsScroll sc)
+    , keyPart (tsLineH sc)
+    , keyPart (tsEllipsisW sc)
     , keyPart (tsSelected sc)
     , keyPart (tsCurrent sc)
     , keyPart (tsHovered sc)
